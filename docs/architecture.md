@@ -99,7 +99,7 @@ that `parseWrapperArgs` is the exact inverse of `buildWrapperArgv`.
 | `lifecycle` | mid | claim manifest/patch builders, shutdownTime, annotation read | constants | factory, k8s-client (type) |
 | `k8s-client` | mid | `SandboxK8sApi` iface + in-cluster impl + error classify | constants, lifecycle (type), `@kubernetes/client-node` | index, registration, factory, manager |
 | `backend` | mid | handle: `buildExecSpec` + `runShellCommand` | constants, wrapper-protocol, config (type), factory (type), `node:child_process` | factory |
-| `factory` | orchestrator | get-or-create / adopt / ready-wait / rollback → handle | config (type), names, lifecycle, k8s-client, backend, sandbox SDK | registration, backend (type) |
+| `factory` | orchestrator | get-or-create / adopt / ready-wait → handle | config (type), names, lifecycle, k8s-client, backend, sandbox SDK | registration, backend (type) |
 | `manager` | orchestrator | describeRuntime + removeRuntime | config (type), k8s-client (type), sandbox SDK | registration |
 | `registration` | wiring | assemble `{factory, manager, resolveWorkdir}` | config (type), k8s-client (type), factory, manager, sandbox SDK | index |
 | `index` | entry (host) | plugin entry, `register`, resolve wrapperPath | constants, config, k8s-client, registration, plugin-sdk, `node:url` | OpenClaw loader |

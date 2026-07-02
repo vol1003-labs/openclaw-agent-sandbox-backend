@@ -5,7 +5,6 @@ import type {
 } from "openclaw/plugin-sdk/sandbox";
 import { createAgentSandboxBackend } from "./backend.js";
 import type { AgentSandboxPluginConfig } from "./config.js";
-import { MANAGED_BY_LABEL, MANAGED_BY_VALUE } from "./constants.js";
 import {
   AlreadyExistsError,
   isClaimReady,
@@ -57,18 +56,12 @@ const MISSING_POD_RERESOLVE_THRESHOLD = 4;
  * so this claim will not recover on its own — see isClaimReady.
  */
 export class DeadClaimError extends Error {
-  readonly claim: SandboxClaimObject;
-  constructor(claim: SandboxClaimObject, claimName: string) {
+  constructor(claimName: string) {
     super(
       `agent-sandbox: claim ${claimName} is dead (not Ready and its Pod is gone; ` +
         `the controller does not recreate sandbox Pods)`,
     );
-    this.claim = claim;
   }
-}
-
-function isManagedByUs(claim: SandboxClaimObject): boolean {
-  return claim.metadata.labels?.[MANAGED_BY_LABEL] === MANAGED_BY_VALUE;
 }
 
 export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBackendFactory {
@@ -82,7 +75,7 @@ export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBack
     const ns = cfg.namespace;
     const shutdownTime = computeRfc3339(now(), cfg.shutdownAfterSeconds);
 
-    let { createdByUs } = await ensureClaim({
+    await ensureClaim({
       k8s,
       ns,
       claimName,
@@ -91,74 +84,51 @@ export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBack
       shutdownTime,
     });
 
-    // readyTimeoutSeconds bounds the TOTAL wait for a ready Pod: one deadline is
-    // shared by the initial wait, the dead-claim deletion wait, and the
-    // post-recreate wait — recovery does not extend the user's budget.
     const readyDeadline = now().getTime() + cfg.readyTimeoutSeconds * 1000;
-    let recreated = false;
-    for (;;) {
-      try {
-        // The bound Pod name is resolved from the Sandbox's pod-name annotation
-        // (falling back to the Sandbox name): under warm-pool adoption the controller's
-        // Pod name can differ from the Sandbox name. See waitForBoundReadyPod /
-        // resolvePodName (mirrors the controller's resolvePodName).
-        const podName = await waitForBoundReadyPod({
-          k8s,
-          ns,
-          claimName,
-          cfg,
-          deadline: readyDeadline,
-          now,
-          sleep,
-        });
-        return buildHandle({
-          pluginConfig: cfg,
-          claimName,
-          podName,
-          createParams,
-          k8s,
-          wrapperPath: deps.wrapperPath,
-        });
-      } catch (err) {
-        if (err instanceof DeadClaimError && !recreated) {
-          if (!isManagedByUs(err.claim)) {
-            // Not ours to reap: fail fast and tell the operator what to do.
-            throw new Error(
-              `${err.message}. The claim is not labeled ` +
-                `${MANAGED_BY_LABEL}=${MANAGED_BY_VALUE}, so it was not deleted — ` +
-                `remove it manually (e.g. removeRuntime) to recover.`,
-              { cause: err },
-            );
-          }
-          // Self-heal (once): replace the dead claim we manage and wait again.
-          recreated = true;
-          await k8s.deleteClaim(ns, claimName);
-          await waitForClaimDeletion({ k8s, ns, claimName, deadline: readyDeadline, now, sleep });
-          ({ createdByUs } = await ensureClaim({
-            k8s,
-            ns,
-            claimName,
-            scopeKey: createParams.scopeKey,
-            warmPool: cfg.warmPool,
-            // Recompute: up to readyTimeoutSeconds may have passed since entry.
-            shutdownTime: computeRfc3339(now(), cfg.shutdownAfterSeconds),
-          }));
-          continue;
-        }
-        if (createdByUs) {
-          // Roll back: delete the claim we created. Best-effort — swallow errors.
-          await k8s.deleteClaim(ns, claimName).catch(() => {});
-        }
-        // For adopted (pre-existing) claims we do NOT delete — we don't own them.
-        throw err;
+    try {
+      // The bound Pod name is resolved from the Sandbox's pod-name annotation
+      // (falling back to the Sandbox name): under warm-pool adoption the controller's
+      // Pod name can differ from the Sandbox name. See waitForBoundReadyPod /
+      // resolvePodName (mirrors the controller's resolvePodName).
+      const podName = await waitForBoundReadyPod({
+        k8s,
+        ns,
+        claimName,
+        cfg,
+        deadline: readyDeadline,
+        now,
+        sleep,
+      });
+      return buildHandle({
+        pluginConfig: cfg,
+        claimName,
+        podName,
+        createParams,
+        k8s,
+        wrapperPath: deps.wrapperPath,
+      });
+    } catch (err) {
+      if (err instanceof DeadClaimError) {
+        // Deliberately no auto-recovery and no rollback: the factory never deletes
+        // claims (see the design doc for #20 — a shared deterministic claim name
+        // makes any delete here a race against concurrent callers). Cleanup is the
+        // operator's (removeRuntime / kubectl) or the controller's (shutdownTime TTL).
+        throw new Error(
+          `${err.message}. The plugin does not auto-replace dead claims — remove the ` +
+            `sandbox via OpenClaw (removeRuntime deletes the claim) or run ` +
+            `\`kubectl -n ${ns} delete sandboxclaim ${claimName}\`, then retry.`,
+          { cause: err },
+        );
       }
+      throw err;
     }
   };
 }
 
 /**
  * Ensure the SandboxClaim exists and its shutdownTime is extended.
- * Returns whether WE created it — the caller only rolls back claims it owns.
+ * Never deletes: orphans from failed setups are reaped by the controller's
+ * shutdownTime TTL, not rolled back here.
  */
 async function ensureClaim(p: {
   k8s: SandboxK8sApi;
@@ -167,12 +137,12 @@ async function ensureClaim(p: {
   scopeKey: string;
   warmPool: string;
   shutdownTime: string;
-}): Promise<{ createdByUs: boolean }> {
+}): Promise<void> {
   const existing = await p.k8s.getClaim(p.ns, p.claimName);
   if (existing != null) {
     // Adopt: extend the idle shutdownTime so the controller does not reap it under us.
     await p.k8s.patchClaim(p.ns, p.claimName, buildShutdownPatch(p.shutdownTime));
-    return { createdByUs: false };
+    return;
   }
 
   const manifest = buildClaimManifest({
@@ -184,48 +154,23 @@ async function ensureClaim(p: {
   });
   try {
     await p.k8s.createClaim(p.ns, manifest);
-    return { createdByUs: true };
   } catch (err) {
     if (err instanceof QuotaExceededError) {
-      // Quota errors: nothing was created, so no rollback needed.
+      // Quota errors: nothing was created, so nothing lingers.
       throw new Error(`agent-sandbox: cannot create sandbox for ${p.scopeKey}: ${err.message}`);
     }
     if (err instanceof AlreadyExistsError) {
-      // Lost a concurrent create race: another caller created the claim first.
-      // Adopt the existing claim — createdByUs stays false so we never roll it back.
+      // Lost a concurrent create race: another caller created the claim first — adopt it.
       const raced = await p.k8s.getClaim(p.ns, p.claimName);
       if (raced == null) {
         // Claim vanished immediately after the race — unusual, surface the error.
         throw err;
       }
       await p.k8s.patchClaim(p.ns, p.claimName, buildShutdownPatch(p.shutdownTime));
-      return { createdByUs: false };
+      return;
     }
     throw err;
   }
-}
-
-/**
- * deleteClaim resolves when the API server ACCEPTS the delete, not when the object
- * is gone (finalizers / deletion grace period). Wait until it actually disappears,
- * so the follow-up ensureClaim creates a fresh claim instead of adopting the
- * terminating one.
- */
-async function waitForClaimDeletion(p: {
-  k8s: SandboxK8sApi;
-  ns: string;
-  claimName: string;
-  deadline: number;
-  now: () => Date;
-  sleep: (ms: number) => Promise<void>;
-}): Promise<void> {
-  while (p.now().getTime() < p.deadline) {
-    if ((await p.k8s.getClaim(p.ns, p.claimName)) == null) return;
-    await p.sleep(500);
-  }
-  throw new Error(
-    `agent-sandbox: dead claim ${p.claimName} was deleted but was still terminating when the ready timeout expired`,
-  );
 }
 
 async function waitForBoundReadyPod(p: {
@@ -233,7 +178,7 @@ async function waitForBoundReadyPod(p: {
   ns: string;
   claimName: string;
   cfg: AgentSandboxPluginConfig;
-  /** Absolute epoch-ms deadline — shared across recovery, see readyDeadline. */
+  /** Absolute epoch-ms deadline (the readyTimeoutSeconds budget), see readyDeadline. */
   deadline: number;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
@@ -273,7 +218,7 @@ async function waitForBoundReadyPod(p: {
         // will not rebind it.
         consecutiveMisses = re.brokenBinding ? consecutiveMisses + 1 : 0;
         if (consecutiveMisses >= MISSING_POD_RERESOLVE_THRESHOLD && !isClaimReady(re.claim)) {
-          throw new DeadClaimError(re.claim, p.claimName);
+          throw new DeadClaimError(p.claimName);
         }
       } else {
         consecutiveMisses = 0;
@@ -295,7 +240,7 @@ async function waitForBoundReadyPod(p: {
             // Same gone Pod — or the Sandbox binding vanished — on a not-Ready
             // claim: the controller will not bring this back (it never recreates
             // sandbox Pods) — surface it to the factory.
-            throw new DeadClaimError(re.claim, p.claimName);
+            throw new DeadClaimError(p.claimName);
           } else {
             podName = re.podName; // claim reports Ready; trust the fresh resolution
           }
