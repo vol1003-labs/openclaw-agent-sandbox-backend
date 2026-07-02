@@ -21,6 +21,7 @@ import {
   resolvePodName,
 } from "./lifecycle.js";
 import { buildClaimName } from "./names.js";
+import { MANAGED_BY_LABEL, MANAGED_BY_VALUE } from "./constants.js";
 
 export type BuildHandleArgs = {
   pluginConfig: AgentSandboxPluginConfig;
@@ -61,6 +62,10 @@ export class DeadClaimError extends Error {
   }
 }
 
+function isManagedByUs(claim: SandboxClaimObject): boolean {
+  return claim.metadata.labels?.[MANAGED_BY_LABEL] === MANAGED_BY_VALUE;
+}
+
 export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBackendFactory {
   const now = deps.now ?? (() => new Date());
   const sleep = deps.sleep ?? defaultSleep;
@@ -72,7 +77,7 @@ export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBack
     const ns = cfg.namespace;
     const shutdownTime = computeRfc3339(now(), cfg.shutdownAfterSeconds);
 
-    const { createdByUs } = await ensureClaim({
+    let { createdByUs } = await ensureClaim({
       k8s,
       ns,
       claimName,
@@ -81,27 +86,53 @@ export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBack
       shutdownTime,
     });
 
-    try {
-      // The bound Pod name is resolved from the Sandbox's pod-name annotation
-      // (falling back to the Sandbox name): under warm-pool adoption the controller's
-      // Pod name can differ from the Sandbox name. See waitForBoundReadyPod /
-      // resolvePodName (mirrors the controller's resolvePodName).
-      const podName = await waitForBoundReadyPod({ k8s, ns, claimName, cfg, now, sleep });
-      return buildHandle({
-        pluginConfig: cfg,
-        claimName,
-        podName,
-        createParams,
-        k8s,
-        wrapperPath: deps.wrapperPath,
-      });
-    } catch (err) {
-      if (createdByUs) {
-        // Roll back: delete the claim we created. Best-effort — swallow errors.
-        await k8s.deleteClaim(ns, claimName).catch(() => {});
+    let recreated = false;
+    for (;;) {
+      try {
+        // The bound Pod name is resolved from the Sandbox's pod-name annotation
+        // (falling back to the Sandbox name): under warm-pool adoption the controller's
+        // Pod name can differ from the Sandbox name. See waitForBoundReadyPod /
+        // resolvePodName (mirrors the controller's resolvePodName).
+        const podName = await waitForBoundReadyPod({ k8s, ns, claimName, cfg, now, sleep });
+        return buildHandle({
+          pluginConfig: cfg,
+          claimName,
+          podName,
+          createParams,
+          k8s,
+          wrapperPath: deps.wrapperPath,
+        });
+      } catch (err) {
+        if (err instanceof DeadClaimError && !recreated) {
+          if (!isManagedByUs(err.claim)) {
+            // Not ours to reap: fail fast and tell the operator what to do.
+            throw new Error(
+              `${err.message}. The claim is not labeled ` +
+                `${MANAGED_BY_LABEL}=${MANAGED_BY_VALUE}, so it was not deleted — ` +
+                `remove it manually (e.g. removeRuntime) to recover.`,
+              { cause: err },
+            );
+          }
+          // Self-heal (once): replace the dead claim we manage and wait again.
+          recreated = true;
+          await k8s.deleteClaim(ns, claimName);
+          ({ createdByUs } = await ensureClaim({
+            k8s,
+            ns,
+            claimName,
+            scopeKey: createParams.scopeKey,
+            warmPool: cfg.warmPool,
+            shutdownTime,
+          }));
+          continue;
+        }
+        if (createdByUs) {
+          // Roll back: delete the claim we created. Best-effort — swallow errors.
+          await k8s.deleteClaim(ns, claimName).catch(() => {});
+        }
+        // For adopted (pre-existing) claims we do NOT delete — we don't own them.
+        throw err;
       }
-      // For adopted (pre-existing) claims we do NOT delete — we don't own them.
-      throw err;
     }
   };
 }

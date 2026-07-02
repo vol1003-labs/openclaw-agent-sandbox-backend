@@ -1,6 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { resolveAgentSandboxPluginConfig } from "./config.js";
-import { ASSIGNED_SANDBOX_NAME_ANNOTATION, SANDBOX_POD_NAME_ANNOTATION } from "./constants.js";
+import {
+  ASSIGNED_SANDBOX_NAME_ANNOTATION,
+  MANAGED_BY_LABEL,
+  MANAGED_BY_VALUE,
+  SANDBOX_POD_NAME_ANNOTATION,
+} from "./constants.js";
 import { createAgentSandboxBackendFactory } from "./factory.js";
 import type { PodLike, SandboxClaimObject, SandboxK8sApi } from "./k8s-client.js";
 import { buildShutdownPatch, computeRfc3339 } from "./lifecycle.js";
@@ -276,6 +281,123 @@ it("does not re-resolve on a transient getPod miss below the threshold", async (
   } as any);
   await factory(createParams as any);
   expect(getSandbox).toHaveBeenCalledTimes(1); // initial resolution only — no re-resolve churn
+});
+
+/** Stateful fake for the dead-claim scenarios: an existing dead claim that we may
+ *  delete and recreate. `sb-dead`'s Pod never exists; `sb-new`'s Pod is ready. */
+function deadClaimK8s(opts: { labels: Record<string, string> }) {
+  let phase: "dead" | "deleted" | "recreated" = "dead";
+  const deadClaim = {
+    metadata: {
+      name: "x",
+      labels: opts.labels,
+      annotations: { [ASSIGNED_SANDBOX_NAME_ANNOTATION]: "sb-dead" },
+    },
+    status: { conditions: [{ type: "Ready", status: "False" }] },
+  };
+  const newClaim = {
+    metadata: {
+      name: "x",
+      labels: { [MANAGED_BY_LABEL]: MANAGED_BY_VALUE },
+      annotations: { [ASSIGNED_SANDBOX_NAME_ANNOTATION]: "sb-new" },
+    },
+    status: { conditions: [{ type: "Ready", status: "True" }] },
+  };
+  const deleteClaim = vi.fn(async () => {
+    phase = "deleted";
+  });
+  const createClaim = vi.fn(async () => {
+    phase = "recreated";
+    return newClaim as any;
+  });
+  const k8s = fakeK8s({
+    getClaim: async () =>
+      (phase === "dead" ? deadClaim : phase === "recreated" ? newClaim : null) as any,
+    deleteClaim: deleteClaim as any,
+    createClaim: createClaim as any,
+    getSandbox: async (_ns: string, name: string) => ({ metadata: { name } }),
+    getPod: async (_ns: string, name: string) => (name === "sb-new" ? readyPod : null),
+  });
+  return { k8s, deleteClaim, createClaim };
+}
+
+it("deletes and recreates a dead claim carrying our managed-by label (#14)", async () => {
+  const { k8s, deleteClaim, createClaim } = deadClaimK8s({
+    labels: { [MANAGED_BY_LABEL]: MANAGED_BY_VALUE },
+  });
+  let capturedPodName: string | undefined;
+  const factory = createAgentSandboxBackendFactory({
+    pluginConfig: cfgLong,
+    k8s,
+    wrapperPath: "/p",
+    buildHandle: (args: any) => {
+      capturedPodName = args.podName;
+      return handleStub(args);
+    },
+    ...virtualClock(),
+  } as any);
+  await factory(createParams as any);
+  expect(deleteClaim).toHaveBeenCalledOnce();
+  expect(createClaim).toHaveBeenCalledOnce();
+  expect(capturedPodName).toBe("sb-new");
+});
+
+it("fails fast on a dead claim WITHOUT our label, and does not delete it", async () => {
+  const { k8s, deleteClaim, createClaim } = deadClaimK8s({
+    labels: { "app.kubernetes.io/managed-by": "someone-else" },
+  });
+  const factory = createAgentSandboxBackendFactory({
+    pluginConfig: cfgLong,
+    k8s,
+    wrapperPath: "/p",
+    buildHandle: handleStub,
+    ...virtualClock(),
+  } as any);
+  await expect(factory(createParams as any)).rejects.toThrow(/dead.*not deleted|not deleted.*dead/s);
+  expect(deleteClaim).not.toHaveBeenCalled();
+  expect(createClaim).not.toHaveBeenCalled();
+});
+
+it("gives up after one recreate: a recreated claim that dies again is rolled back", async () => {
+  // Like deadClaimK8s, but the recreated claim is dead too (sb-dead2, Pod never exists).
+  let phase: "dead" | "deleted" | "recreated" = "dead";
+  const mkDead = (sb: string) => ({
+    metadata: {
+      name: "x",
+      labels: { [MANAGED_BY_LABEL]: MANAGED_BY_VALUE },
+      annotations: { [ASSIGNED_SANDBOX_NAME_ANNOTATION]: sb },
+    },
+    status: { conditions: [{ type: "Ready", status: "False" }] },
+  });
+  const deleteClaim = vi.fn(async () => {
+    phase = "deleted";
+  });
+  const createClaim = vi.fn(async () => {
+    phase = "recreated";
+    return mkDead("sb-dead2") as any;
+  });
+  const k8s = fakeK8s({
+    getClaim: async () =>
+      (phase === "dead"
+        ? mkDead("sb-dead")
+        : phase === "recreated"
+          ? mkDead("sb-dead2")
+          : null) as any,
+    deleteClaim: deleteClaim as any,
+    createClaim: createClaim as any,
+    getSandbox: async (_ns: string, name: string) => ({ metadata: { name } }),
+    getPod: async () => null,
+  });
+  const factory = createAgentSandboxBackendFactory({
+    pluginConfig: cfgLong,
+    k8s,
+    wrapperPath: "/p",
+    buildHandle: handleStub,
+    ...virtualClock(),
+  } as any);
+  await expect(factory(createParams as any)).rejects.toThrow(/dead/);
+  expect(createClaim).toHaveBeenCalledOnce(); // exactly one recreate attempt
+  expect(deleteClaim).toHaveBeenCalledTimes(2); // recovery delete + rollback of the recreated claim
 });
 
 it("surfaces quota errors without rollback (nothing was created)", async () => {
