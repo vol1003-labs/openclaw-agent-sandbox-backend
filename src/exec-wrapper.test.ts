@@ -128,6 +128,25 @@ describe("runExecToExitCode", () => {
     await expect(p).rejects.toThrow(/socket boom/);
   });
 
+  it("falls back to 1 when the ExitCode cause message is not numeric", async () => {
+    const { exec } = fakeExec((cb) =>
+      cb({ status: "Failure", details: { causes: [{ reason: "ExitCode", message: "boom" }] } }),
+    );
+    await expect(runExecToExitCode(exec, params)).resolves.toBe(1);
+  });
+
+  it("falls back to 1 when the ExitCode cause message is empty", async () => {
+    const { exec } = fakeExec((cb) =>
+      cb({ status: "Failure", details: { causes: [{ reason: "ExitCode", message: "" }] } }),
+    );
+    await expect(runExecToExitCode(exec, params)).resolves.toBe(1);
+  });
+
+  it("falls back to 1 when a failure status has no ExitCode cause", async () => {
+    const { exec } = fakeExec((cb) => cb({ status: "Failure", details: { causes: [] } }));
+    await expect(runExecToExitCode(exec, params)).resolves.toBe(1);
+  });
+
   it("ignores a close emitted after a status already settled the result", async () => {
     const { exec, conn } = fakeExec((cb) => cb({ status: "Success" }));
     const p = runExecToExitCode(exec, params);

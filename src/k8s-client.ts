@@ -10,7 +10,12 @@ import {
 import type { ClaimLike, SandboxClaimManifest, SandboxLike } from "./lifecycle.js";
 
 export type SandboxClaimObject = ClaimLike & {
-  metadata: { name: string; namespace?: string; annotations?: Record<string, string> };
+  metadata: {
+    name: string;
+    namespace?: string;
+    labels?: Record<string, string>;
+    annotations?: Record<string, string>;
+  };
   status?: { conditions?: Array<{ type?: string; status?: string }> };
 };
 

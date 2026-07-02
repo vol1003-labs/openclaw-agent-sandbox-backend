@@ -73,7 +73,11 @@ export function runExecToExitCode(
           // status.status === "Success" => 0; otherwise parse exit code from causes/message.
           if (status.status === "Success") return ok(0);
           const causeCode = status.details?.causes?.find((c) => c.reason === "ExitCode")?.message;
-          ok(causeCode ? Number(causeCode) : 1);
+          // A malformed cause would yield Number(...) === NaN, and process.exit(NaN)
+          // exits 0 — masking an in-pod failure as success. Keep the truthy guard:
+          // Number("") === 0 would fake success too.
+          const code = causeCode ? Number(causeCode) : NaN;
+          ok(Number.isInteger(code) ? code : 1);
         },
       )
       // Note: PTY resize (when usePty && stdout.isTTY) is handled automatically by the

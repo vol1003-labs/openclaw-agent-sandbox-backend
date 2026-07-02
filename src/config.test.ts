@@ -32,4 +32,16 @@ describe("resolveAgentSandboxPluginConfig", () => {
       /shutdownAfterSeconds/,
     );
   });
+
+  it("rejects unknown keys, naming the offender and the valid keys", () => {
+    expect(() => resolveAgentSandboxPluginConfig({ nameSpace: "x" })).toThrow(
+      /unknown key.*"nameSpace".*valid keys.*namespace/s,
+    );
+  });
+
+  it("lists every unknown key when there are several", () => {
+    expect(() => resolveAgentSandboxPluginConfig({ warmpool: "a", foo: 1 })).toThrow(
+      /"warmpool".*"foo"|"foo".*"warmpool"/s,
+    );
+  });
 });
