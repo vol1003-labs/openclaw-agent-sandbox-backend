@@ -8,8 +8,11 @@ describe("resolveAgentSandboxPluginConfig", () => {
       warmPool: "openclaw-runner",
       container: "runner",
       workdir: "/workspace",
+      agentWorkdir: "/agent-workspace",
       shutdownAfterSeconds: 86400,
       readyTimeoutSeconds: 120,
+      syncExcludeDirs: [],
+      maxSyncBytes: 536870912,
     });
   });
 
@@ -43,5 +46,49 @@ describe("resolveAgentSandboxPluginConfig", () => {
     expect(() => resolveAgentSandboxPluginConfig({ warmpool: "a", foo: 1 })).toThrow(
       /"warmpool".*"foo"|"foo".*"warmpool"/s,
     );
+  });
+});
+
+describe("workspace mirror config", () => {
+  it("applies defaults", () => {
+    const cfg = resolveAgentSandboxPluginConfig(undefined);
+    expect(cfg.agentWorkdir).toBe("/agent-workspace");
+    expect(cfg.syncExcludeDirs).toEqual([]);
+    expect(cfg.maxSyncBytes).toBe(536870912);
+  });
+
+  it("accepts overrides", () => {
+    const cfg = resolveAgentSandboxPluginConfig({
+      agentWorkdir: "/agents",
+      syncExcludeDirs: ["node_modules", ".venv"],
+      maxSyncBytes: 1024,
+    });
+    expect(cfg.agentWorkdir).toBe("/agents");
+    expect(cfg.syncExcludeDirs).toEqual(["node_modules", ".venv"]);
+    expect(cfg.maxSyncBytes).toBe(1024);
+  });
+
+  it("rejects syncExcludeDirs entries that are not bare names", () => {
+    expect(() => resolveAgentSandboxPluginConfig({ syncExcludeDirs: ["a/b"] })).toThrow(
+      /syncExcludeDirs/,
+    );
+    expect(() => resolveAgentSandboxPluginConfig({ syncExcludeDirs: [""] })).toThrow(
+      /syncExcludeDirs/,
+    );
+    expect(() => resolveAgentSandboxPluginConfig({ syncExcludeDirs: "node_modules" })).toThrow(
+      /syncExcludeDirs/,
+    );
+  });
+
+  it("rejects overlapping workdir and agentWorkdir", () => {
+    expect(() =>
+      resolveAgentSandboxPluginConfig({ workdir: "/workspace", agentWorkdir: "/workspace" }),
+    ).toThrow(/agentWorkdir/);
+    expect(() =>
+      resolveAgentSandboxPluginConfig({ workdir: "/workspace", agentWorkdir: "/workspace/agent" }),
+    ).toThrow(/agentWorkdir/);
+    expect(() =>
+      resolveAgentSandboxPluginConfig({ workdir: "/a/b", agentWorkdir: "/a" }),
+    ).toThrow(/agentWorkdir/);
   });
 });
