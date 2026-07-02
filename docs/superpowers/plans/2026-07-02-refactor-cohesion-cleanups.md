@@ -261,7 +261,7 @@ The create/adopt/race block (src/factory.ts:54-91) is the densest part of the fa
 - Consumes: `buildClaimManifest`, `buildShutdownPatch` from `./lifecycle.js`; `AlreadyExistsError`, `QuotaExceededError`, `SandboxK8sApi` from `./k8s-client.js` (all already imported).
 - Produces: module-private `ensureClaim(p): Promise<{ createdByUs: boolean }>` — not exported; other tasks do not depend on it.
 
-- [ ] **Step 1: Add `ensureClaim` below `createAgentSandboxBackendFactory`**
+- [x] **Step 1: Add `ensureClaim` below `createAgentSandboxBackendFactory`**
 
 Bodies and comments moved verbatim from the current factory:
 
@@ -316,7 +316,7 @@ async function ensureClaim(p: {
 }
 ```
 
-- [ ] **Step 2: Replace the inline block in the returned factory closure**
+- [x] **Step 2: Replace the inline block in the returned factory closure**
 
 The factory body becomes:
 
@@ -360,12 +360,12 @@ The factory body becomes:
   };
 ```
 
-- [ ] **Step 3: Verify**
+- [x] **Step 3: Verify**
 
 Run: `npm run typecheck && npx vitest run src/factory.test.ts && npm test`
 Expected: exit 0, all tests pass with zero test-file edits.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add src/factory.ts
