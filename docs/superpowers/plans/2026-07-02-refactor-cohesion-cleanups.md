@@ -199,7 +199,7 @@ git commit -m "refactor: merge wrapper argv builder+parser into wrapper-protocol
 - Consumes: `EXEC_ENV_VAR` from `./wrapper-protocol.js` (Task 1). If Task 1 has not run yet, the import stays `./exec-spec.js` — the helper is identical either way.
 - Produces: nothing used by other tasks (module-private helper `buildWrapperEnv`).
 
-- [ ] **Step 1: Add the helper and use it at both sites**
+- [x] **Step 1: Add the helper and use it at both sites**
 
 Add below the imports in `src/backend.ts` (no explicit return type — inherit `sanitizeEnvVars` result typing):
 
@@ -235,12 +235,12 @@ In `runBufferedWrapper`, replace the spawn env:
     });
 ```
 
-- [ ] **Step 2: Verify**
+- [x] **Step 2: Verify**
 
 Run: `npm run typecheck && npx vitest run src/backend.test.ts`
 Expected: exit 0, all backend tests pass (they already assert the env contents at both sites).
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add src/backend.ts

@@ -11,6 +11,14 @@ import type { BuildHandleArgs } from "./factory.js";
 import { createAgentSandboxFsBridge } from "./fs-bridge.js";
 import { buildWrapperArgv, EXEC_ENV_VAR } from "./wrapper-protocol.js";
 
+/** Host-side env for the spawned wrapper: sanitized host env + the in-pod env payload. */
+function buildWrapperEnv(execEnv: Record<string, string>) {
+  return {
+    ...sanitizeEnvVars(process.env).allowed,
+    [EXEC_ENV_VAR]: JSON.stringify(execEnv),
+  };
+}
+
 export function buildRunShellInPodCommand(p: { script: string; args?: string[] }): string[] {
   return ["/bin/sh", "-c", p.script, "agent-sandbox", ...(p.args ?? [])];
 }
@@ -55,10 +63,7 @@ export function createAgentSandboxBackend(args: BuildHandleArgs): SandboxBackend
       const inPodCommand = ["/bin/sh", "-c", command];
       return {
         argv: wrapperArgvFor(inPodCommand, usePty, workdir),
-        env: {
-          ...sanitizeEnvVars(process.env).allowed,
-          [EXEC_ENV_VAR]: JSON.stringify(env ?? {}),
-        },
+        env: buildWrapperEnv(env ?? {}),
         stdinMode: "pipe-open",
       };
     },
@@ -84,10 +89,7 @@ function runBufferedWrapper(
     }
     const child = spawn(cmd, rest, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...sanitizeEnvVars(process.env).allowed,
-        [EXEC_ENV_VAR]: JSON.stringify({}),
-      },
+      env: buildWrapperEnv({}),
     });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
