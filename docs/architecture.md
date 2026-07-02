@@ -34,11 +34,10 @@ graph TD
 
   subgraph wrapper["in-cluster WRAPPER process (spawned child)"]
     execwrapper["exec-wrapper.ts<br/><i>pods/exec + stdio bridge</i>"]
-    wrapperargs["wrapper-args.ts<br/><i>parse CLI argv</i>"]
     inpod["inpod.ts<br/><i>compose in-pod argv</i>"]
   end
 
-  execspec["exec-spec.ts<br/><i>shared bridge: argv build + EXEC_ENV_VAR</i>"]
+  wrapperproto["wrapper-protocol.ts<br/><i>shared bridge: EXEC_ENV_VAR · buildWrapperArgv · parseWrapperArgs</i>"]
 
   %% host import edges
   index --> constants
@@ -57,7 +56,7 @@ graph TD
   manager -. type .-> k8s
   manager -. type .-> config
   backend --> constants
-  backend --> execspec
+  backend --> wrapperproto
   backend -. "type (BuildHandleArgs)" .-> factory
   backend -. type .-> config
   k8s --> constants
@@ -65,27 +64,27 @@ graph TD
   lifecycle --> constants
 
   %% wrapper import edges
-  execwrapper --> wrapperargs
+  execwrapper --> wrapperproto
   execwrapper --> inpod
-  execwrapper --> execspec
 
   %% cross-process runtime contract (NOT an import)
   backend -. "spawn argv + env[EXEC_ENV_VAR]" .-> execwrapper
 
   classDef leaf fill:#eef,stroke:#88a;
-  class config,constants,names,execspec,inpod,wrapperargs leaf;
+  class config,constants,names,wrapperproto,inpod leaf;
 ```
 
 ## Cross-process contracts (not type-checked)
 
 The HOST produces three things the WRAPPER consumes across the process boundary.
-Only the env-var name is shared via a module (`exec-spec`); the CLI flag format is an
-**implicit string contract** guarded separately by each side's tests.
+The env-var name and the CLI flag format are both shared via a single module
+(`wrapper-protocol`); the round-trip tests in `src/wrapper-protocol.test.ts` pin
+that `parseWrapperArgs` is the exact inverse of `buildWrapperArgv`.
 
 | Producer (HOST) | Medium | Consumer (WRAPPER) | Agreed shape |
 | --- | --- | --- | --- |
-| `backend.buildWrapperArgv` (via `exec-spec`) | spawn argv | `wrapper-args.parseWrapperArgs` | `--ns/--pod/--container/--claim/--tty\|--no-tty/--workdir/--` |
-| `backend` sets `env[EXEC_ENV_VAR]=JSON` | environment | `exec-wrapper` reads `env[EXEC_ENV_VAR]` | `EXEC_ENV_VAR` (single source in `exec-spec`) ✓ |
+| `backend.buildWrapperArgv` (via `wrapper-protocol`) | spawn argv | `wrapper-protocol.parseWrapperArgs` | `--ns/--pod/--container/--claim/--tty\|--no-tty/--workdir/--` |
+| `backend` sets `env[EXEC_ENV_VAR]=JSON` | environment | `exec-wrapper` reads `env[EXEC_ENV_VAR]` | `EXEC_ENV_VAR` (single source in `wrapper-protocol`) ✓ |
 | `backend` in-pod base argv (after `--`) | argv tail | `inpod.composeInPodArgv` | env/workdir wrapping (injection-safe) |
 
 ## Module roles
@@ -95,28 +94,28 @@ Only the env-var name is shared via a module (`exec-spec`); the CLI flag format 
 | `constants` | leaf | IDs, CRD coordinates, annotations, labels | — | lifecycle, k8s-client, backend, index |
 | `config` | leaf | config type + validation/defaults | — | registration, factory, manager, backend, index |
 | `names` | leaf | scopeKey → RFC1123-safe claim name | — | factory |
-| `exec-spec` | leaf (bridge) | wrapper argv build + env sanitize + `EXEC_ENV_VAR` | — | backend, **exec-wrapper** |
+| `wrapper-protocol` | leaf (bridge) | `EXEC_ENV_VAR` + wrapper argv builder (`buildWrapperArgv`) + parser (`parseWrapperArgs`) + `WrapperArgs` type | — | backend, **exec-wrapper** |
 | `inpod` | leaf (wrapper) | compose in-pod argv (env/workdir, injection-safe) | — | exec-wrapper |
-| `wrapper-args` | leaf (wrapper) | parse wrapper CLI argv | — | exec-wrapper |
 | `lifecycle` | mid | claim manifest/patch builders, shutdownTime, annotation read | constants | factory, k8s-client (type) |
 | `k8s-client` | mid | `SandboxK8sApi` iface + in-cluster impl + error classify | constants, lifecycle (type), `@kubernetes/client-node` | index, registration, factory, manager |
-| `backend` | mid | handle: `buildExecSpec` + `runShellCommand` | constants, exec-spec, config (type), factory (type), `node:child_process` | factory |
+| `backend` | mid | handle: `buildExecSpec` + `runShellCommand` | constants, wrapper-protocol, config (type), factory (type), `node:child_process` | factory |
 | `factory` | orchestrator | get-or-create / adopt / ready-wait / rollback → handle | config (type), names, lifecycle, k8s-client, backend, sandbox SDK | registration, backend (type) |
 | `manager` | orchestrator | describeRuntime + removeRuntime | config (type), k8s-client (type), sandbox SDK | registration |
 | `registration` | wiring | assemble `{factory, manager, resolveWorkdir}` | config (type), k8s-client (type), factory, manager, sandbox SDK | index |
 | `index` | entry (host) | plugin entry, `register`, resolve wrapperPath | constants, config, k8s-client, registration, plugin-sdk, `node:url` | OpenClaw loader |
-| `exec-wrapper` | entry (wrapper) | in-cluster pods/exec + stdio bridge | wrapper-args, inpod, exec-spec, `@kubernetes/client-node` | spawned by OpenClaw via backend argv |
+| `exec-wrapper` | entry (wrapper) | in-cluster pods/exec + stdio bridge | wrapper-protocol, inpod, `@kubernetes/client-node` | spawned by OpenClaw via backend argv |
 
 ## Notes
 
 - **`factory` ↔ `backend` is a type-only cycle**: `factory` imports `backend`
   (`createAgentSandboxBackend`, runtime), `backend` imports `factory`
   (`type BuildHandleArgs`, erased at compile time). Harmless under TS/ESM.
-- **`exec-spec` is the only module spanning both process trees** — the one
-  type-checked seam across the process boundary. Everything else crossing the
-  boundary (the CLI flags) is a string contract.
+- **`wrapper-protocol` is the only module spanning both process trees** — the one
+  type-checked seam across the process boundary. Its round-trip tests in
+  `src/wrapper-protocol.test.ts` pin that `buildWrapperArgv` and `parseWrapperArgs`
+  are exact inverses (the CLI flag format contract).
 - **`@kubernetes/client-node` is imported in exactly two places** (`k8s-client`,
   `exec-wrapper`), keeping the k8s I/O surface minimal.
-- Six **pure leaf modules** (`config`, `constants`, `names`, `exec-spec`, `inpod`,
-  `wrapper-args`) hold no side effects; I/O concentrates in the mid layer
+- Five **pure leaf modules** (`config`, `constants`, `names`, `wrapper-protocol`,
+  `inpod`) hold no side effects; I/O concentrates in the mid layer
   (`k8s-client`, `backend`) and the `factory` orchestrator.

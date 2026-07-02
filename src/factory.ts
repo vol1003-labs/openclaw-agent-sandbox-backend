@@ -51,44 +51,14 @@ export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBack
     const ns = cfg.namespace;
     const shutdownTime = computeRfc3339(now(), cfg.shutdownAfterSeconds);
 
-    let createdByUs = false;
-    const existing = await k8s.getClaim(ns, claimName);
-    if (existing == null) {
-      const manifest = buildClaimManifest({
-        name: claimName,
-        namespace: ns,
-        warmPool: cfg.warmPool,
-        scopeKey: createParams.scopeKey,
-        shutdownTimeRfc3339: shutdownTime,
-      });
-      try {
-        await k8s.createClaim(ns, manifest);
-        createdByUs = true;
-      } catch (err) {
-        if (err instanceof QuotaExceededError) {
-          // Quota errors: nothing was created, so no rollback needed.
-          throw new Error(
-            `agent-sandbox: cannot create sandbox for ${createParams.scopeKey}: ${err.message}`,
-          );
-        }
-        if (err instanceof AlreadyExistsError) {
-          // Lost a concurrent create race: another caller created the claim first.
-          // Adopt the existing claim — do NOT set createdByUs so we never roll it back.
-          const raced = await k8s.getClaim(ns, claimName);
-          if (raced == null) {
-            // Claim vanished immediately after the race — unusual, surface the error.
-            throw err;
-          }
-          await k8s.patchClaim(ns, claimName, buildShutdownPatch(shutdownTime));
-          // createdByUs stays false — fall through to waitForBoundReadyPod below.
-        } else {
-          throw err;
-        }
-      }
-    } else {
-      // Adopt: extend the idle shutdownTime so the controller does not reap it under us.
-      await k8s.patchClaim(ns, claimName, buildShutdownPatch(shutdownTime));
-    }
+    const { createdByUs } = await ensureClaim({
+      k8s,
+      ns,
+      claimName,
+      scopeKey: createParams.scopeKey,
+      warmPool: cfg.warmPool,
+      shutdownTime,
+    });
 
     try {
       // The bound Pod name is resolved from the Sandbox's pod-name annotation
@@ -113,6 +83,55 @@ export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBack
       throw err;
     }
   };
+}
+
+/**
+ * Ensure the SandboxClaim exists and its shutdownTime is extended.
+ * Returns whether WE created it — the caller only rolls back claims it owns.
+ */
+async function ensureClaim(p: {
+  k8s: SandboxK8sApi;
+  ns: string;
+  claimName: string;
+  scopeKey: string;
+  warmPool: string;
+  shutdownTime: string;
+}): Promise<{ createdByUs: boolean }> {
+  const existing = await p.k8s.getClaim(p.ns, p.claimName);
+  if (existing != null) {
+    // Adopt: extend the idle shutdownTime so the controller does not reap it under us.
+    await p.k8s.patchClaim(p.ns, p.claimName, buildShutdownPatch(p.shutdownTime));
+    return { createdByUs: false };
+  }
+
+  const manifest = buildClaimManifest({
+    name: p.claimName,
+    namespace: p.ns,
+    warmPool: p.warmPool,
+    scopeKey: p.scopeKey,
+    shutdownTimeRfc3339: p.shutdownTime,
+  });
+  try {
+    await p.k8s.createClaim(p.ns, manifest);
+    return { createdByUs: true };
+  } catch (err) {
+    if (err instanceof QuotaExceededError) {
+      // Quota errors: nothing was created, so no rollback needed.
+      throw new Error(`agent-sandbox: cannot create sandbox for ${p.scopeKey}: ${err.message}`);
+    }
+    if (err instanceof AlreadyExistsError) {
+      // Lost a concurrent create race: another caller created the claim first.
+      // Adopt the existing claim — createdByUs stays false so we never roll it back.
+      const raced = await p.k8s.getClaim(p.ns, p.claimName);
+      if (raced == null) {
+        // Claim vanished immediately after the race — unusual, surface the error.
+        throw err;
+      }
+      await p.k8s.patchClaim(p.ns, p.claimName, buildShutdownPatch(p.shutdownTime));
+      return { createdByUs: false };
+    }
+    throw err;
+  }
 }
 
 async function waitForBoundReadyPod(p: {
