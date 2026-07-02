@@ -5,6 +5,7 @@ import type {
 } from "openclaw/plugin-sdk/sandbox";
 import { createAgentSandboxBackend } from "./backend.js";
 import type { AgentSandboxPluginConfig } from "./config.js";
+import { MANAGED_BY_LABEL, MANAGED_BY_VALUE } from "./constants.js";
 import {
   AlreadyExistsError,
   isClaimReady,
@@ -21,7 +22,6 @@ import {
   resolvePodName,
 } from "./lifecycle.js";
 import { buildClaimName } from "./names.js";
-import { MANAGED_BY_LABEL, MANAGED_BY_VALUE } from "./constants.js";
 
 export type BuildHandleArgs = {
   pluginConfig: AgentSandboxPluginConfig;

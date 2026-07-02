@@ -353,7 +353,9 @@ it("fails fast on a dead claim WITHOUT our label, and does not delete it", async
     buildHandle: handleStub,
     ...virtualClock(),
   } as any);
-  await expect(factory(createParams as any)).rejects.toThrow(/dead.*not deleted|not deleted.*dead/s);
+  await expect(factory(createParams as any)).rejects.toThrow(
+    /dead.*not deleted|not deleted.*dead/s,
+  );
   expect(deleteClaim).not.toHaveBeenCalled();
   expect(createClaim).not.toHaveBeenCalled();
 });
