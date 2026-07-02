@@ -91,4 +91,18 @@ describe("workspace mirror config", () => {
       /agentWorkdir/,
     );
   });
+
+  it("normalizes trailing slashes when checking overlap", () => {
+    expect(() =>
+      resolveAgentSandboxPluginConfig({ workdir: "/workspace///", agentWorkdir: "/workspace" }),
+    ).toThrow(/agentWorkdir/);
+    expect(() =>
+      resolveAgentSandboxPluginConfig({
+        workdir: "/workspace/",
+        agentWorkdir: "/workspace/agent/",
+      }),
+    ).toThrow(/agentWorkdir/);
+    const cfg = resolveAgentSandboxPluginConfig({ workdir: "/ws/", agentWorkdir: "/agent/" });
+    expect(cfg.workdir).toBe("/ws/"); // norm() affects only the check, not the stored value
+  });
 });

@@ -78,7 +78,13 @@ export function resolveAgentSandboxPluginConfig(raw: unknown): AgentSandboxPlugi
   }
 
   // Overlapping mount roots would make one workspace shadow the other in the Pod.
-  const norm = (p: string) => p.replace(/\/+$/, "") || "/";
+  // Trailing slashes are stripped with a scan, not `/\/+$/` — the end-anchored
+  // repetition is ambiguous and quadratic on long slash runs (CodeQL ReDoS).
+  const norm = (p: string) => {
+    let end = p.length;
+    while (end > 1 && p[end - 1] === "/") end--;
+    return p.slice(0, end) || "/";
+  };
   const wd = norm(out.workdir);
   const awd = norm(out.agentWorkdir);
   if (wd === awd || awd.startsWith(`${wd}/`) || wd.startsWith(`${awd}/`)) {
