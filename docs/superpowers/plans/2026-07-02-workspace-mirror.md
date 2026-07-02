@@ -729,7 +729,10 @@ describe("replaceDirectoryContents", () => {
     await replaceDirectoryContents({ sourceDir: src, targetDir: dst, excludeTopLevel: [] });
     await expect(lstat(path.join(dst, "evil-link"))).rejects.toThrow();
     expect((await lstat(path.join(dst, "existing-link"))).isSymbolicLink()).toBe(true);
-    expect((await readFile(path.join(dst, "keep.txt"), "utf8")).toString()).toBe("keep");
+    // OpenShell parity: keep.txt is not in the source, so it is deleted; the
+    // protected symlink remains (dangling). Pod-side deletions must propagate.
+    await expect(lstat(path.join(dst, "keep.txt"))).rejects.toThrow();
+    expect((await readdir(dst)).sort()).toEqual(["existing-link", "real.txt"]);
   });
 
   it("creates the target dir when missing", async () => {
