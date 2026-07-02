@@ -7,11 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- feat: workspace mirroring (OpenShell-style). Host workspace is synced into the
+## [0.3.0] - 2026-07-02
+
+### Added
+
+- Workspace mirroring (OpenShell-style). The host workspace is synced into the
   sandbox Pod before each exec and written back after (rw only), with
   `syncExcludeDirs`/`maxSyncBytes` guards, a local-first fs bridge, and git-hook/
   symlink writeback protections. New config: `agentWorkdir`, `syncExcludeDirs`,
-  `maxSyncBytes`. The runner image and host now require `tar`.
+  `maxSyncBytes`. The runner image and host now require `tar` (#22).
+
+### Fixed
+
+- Dead sandbox claims — deleted mid-wait, a broken `Sandbox` binding, or a stale
+  Pod name after the claim was rebound — are now detected during the ready wait
+  and fail fast with a removal remedy in the error message, instead of polling a
+  Pod that will never become Ready until timeout (#17, #20).
+- `readyTimeoutSeconds` now bounds the TOTAL ready wait. Previously each internal
+  wait phase computed its own deadline, so the overall wait could stretch to a
+  multiple of the configured timeout.
+- Unknown plugin-config keys are rejected at config validation instead of being
+  silently dropped, so a typo no longer falls back to defaults unnoticed (#16).
+- A malformed `ExitCode` cause from the exec wrapper no longer makes the exec
+  report success (exit 0); it is now treated as a wrapper failure (#15).
+
+### Changed
+
+- The factory no longer deletes ("rolls back") a claim it created when the ready
+  wait fails, and never self-heals dead claims by delete+recreate. Orphaned claims
+  are reaped by the controller's `shutdownTime` TTL; dead claims fail fast (#20).
+  This removes a race where concurrent callers could delete each other's claim
+  behind the shared deterministic claim name, and matches the responsibility
+  model of OpenClaw's built-in backends.
 
 ## [0.2.1] - 2026-07-01
 
@@ -58,7 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configuration keys: `namespace`, `warmPool`, `container`, `workdir`,
   `shutdownAfterSeconds`, `readyTimeoutSeconds`.
 
-[Unreleased]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/releases/tag/v0.1.0
