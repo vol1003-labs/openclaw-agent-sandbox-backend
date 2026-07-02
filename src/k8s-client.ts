@@ -23,9 +23,25 @@ export class NotFoundError extends Error {}
 export class QuotaExceededError extends Error {}
 export class AlreadyExistsError extends Error {}
 
+/** Run a k8s call, mapping a NotFound (404) error to null. */
+async function orNullOnNotFound<T>(fn: () => Promise<T>): Promise<T | null> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (classifyK8sError(err) === "notfound") return null;
+    throw err;
+  }
+}
+
+type ConditionLike = { type?: string; status?: string };
+
+function hasReadyTrue(conditions: ConditionLike[] | undefined): boolean {
+  return (conditions ?? []).some((c) => c.type === "Ready" && c.status === "True");
+}
+
 export function isPodReady(pod: PodLike): boolean {
   if (pod.status?.phase !== "Running") return false;
-  return (pod.status.conditions ?? []).some((c) => c.type === "Ready" && c.status === "True");
+  return hasReadyTrue(pod.status.conditions);
 }
 
 /**
@@ -33,10 +49,8 @@ export function isPodReady(pod: PodLike): boolean {
  * The controller does NOT recreate a dead Pod (singleton workload); the claim
  * lingers with Ready=False, so mere existence is not a liveness signal.
  */
-export function isClaimReady(claim: {
-  status?: { conditions?: Array<{ type?: string; status?: string }> };
-}): boolean {
-  return (claim.status?.conditions ?? []).some((c) => c.type === "Ready" && c.status === "True");
+export function isClaimReady(claim: { status?: { conditions?: ConditionLike[] } }): boolean {
+  return hasReadyTrue(claim.status?.conditions);
 }
 
 export function classifyK8sError(err: unknown): "notfound" | "quota" | "alreadyexists" | "other" {
@@ -94,13 +108,14 @@ export function createSandboxK8sApi(): SandboxK8sApi {
   return {
     async getClaim(ns, name) {
       const { custom } = get();
-      try {
-        const res = await custom.getNamespacedCustomObject({ ...g, namespace: ns, name });
-        return res as unknown as SandboxClaimObject;
-      } catch (err) {
-        if (classifyK8sError(err) === "notfound") return null;
-        throw err;
-      }
+      return orNullOnNotFound(
+        async () =>
+          (await custom.getNamespacedCustomObject({
+            ...g,
+            namespace: ns,
+            name,
+          })) as unknown as SandboxClaimObject,
+      );
     },
 
     async createClaim(ns, manifest) {
@@ -113,13 +128,14 @@ export function createSandboxK8sApi(): SandboxK8sApi {
         });
         return res as unknown as SandboxClaimObject;
       } catch (err) {
-        if (classifyK8sError(err) === "quota") {
+        const kind = classifyK8sError(err);
+        if (kind === "quota") {
           throw new QuotaExceededError(
             `ResourceQuota exceeded creating SandboxClaim ${manifest.metadata.name}`,
             { cause: err },
           );
         }
-        if (classifyK8sError(err) === "alreadyexists") {
+        if (kind === "alreadyexists") {
           throw new AlreadyExistsError(
             `SandboxClaim ${manifest.metadata.name} already exists (concurrent create race)`,
             { cause: err },
@@ -139,40 +155,31 @@ export function createSandboxK8sApi(): SandboxK8sApi {
 
     async deleteClaim(ns, name) {
       const { custom } = get();
-      try {
-        await custom.deleteNamespacedCustomObject({ ...g, namespace: ns, name });
-      } catch (err) {
-        if (classifyK8sError(err) === "notfound") return;
-        throw err;
-      }
+      // NotFound is fine: delete is idempotent.
+      await orNullOnNotFound(() =>
+        custom.deleteNamespacedCustomObject({ ...g, namespace: ns, name }),
+      );
     },
 
     async getPod(ns, name) {
       const { core } = get();
-      try {
-        const res = await core.readNamespacedPod({ namespace: ns, name });
-        return res as unknown as PodLike;
-      } catch (err) {
-        if (classifyK8sError(err) === "notfound") return null;
-        throw err;
-      }
+      return orNullOnNotFound(
+        async () => (await core.readNamespacedPod({ namespace: ns, name })) as unknown as PodLike,
+      );
     },
 
     async getSandbox(ns, name) {
       const { custom } = get();
-      try {
-        const res = await custom.getNamespacedCustomObject({
-          group: SANDBOX_GROUP,
-          version: SANDBOX_VERSION,
-          plural: SANDBOX_PLURAL,
-          namespace: ns,
-          name,
-        });
-        return res as unknown as SandboxLike;
-      } catch (err) {
-        if (classifyK8sError(err) === "notfound") return null;
-        throw err;
-      }
+      return orNullOnNotFound(
+        async () =>
+          (await custom.getNamespacedCustomObject({
+            group: SANDBOX_GROUP,
+            version: SANDBOX_VERSION,
+            plural: SANDBOX_PLURAL,
+            namespace: ns,
+            name,
+          })) as unknown as SandboxLike,
+      );
     },
   };
 }

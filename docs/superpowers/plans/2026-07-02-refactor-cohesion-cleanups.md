@@ -386,7 +386,7 @@ Three cleanups in one file: (a) the try/catch "NotFound → null" pattern is wri
 - Consumes: nothing from other tasks.
 - Produces: exported `isPodReady` / `isClaimReady` signatures unchanged; `orNullOnNotFound` and `hasReadyTrue` stay module-private.
 
-- [ ] **Step 1: Add the two helpers near the top of the file (below the error classes)**
+- [x] **Step 1: Add the two helpers near the top of the file (below the error classes)**
 
 ```typescript
 /** Run a k8s call, mapping a NotFound (404) error to null. */
@@ -406,7 +406,7 @@ function hasReadyTrue(conditions: ConditionLike[] | undefined): boolean {
 }
 ```
 
-- [ ] **Step 2: Rewrite the two readiness predicates on the shared scan**
+- [x] **Step 2: Rewrite the two readiness predicates on the shared scan**
 
 ```typescript
 export function isPodReady(pod: PodLike): boolean {
@@ -426,7 +426,7 @@ export function isClaimReady(claim: {
 }
 ```
 
-- [ ] **Step 3: Rewrite the four NotFound sites and the double classify**
+- [x] **Step 3: Rewrite the four NotFound sites and the double classify**
 
 ```typescript
     async getClaim(ns, name) {
@@ -504,12 +504,12 @@ export function isClaimReady(claim: {
     },
 ```
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 Run: `npm run typecheck && npx vitest run src/k8s-client.test.ts src/k8s-client-lazy.test.ts && npm test && npm run check`
 Expected: exit 0, all tests pass with zero test-file edits.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/k8s-client.ts
