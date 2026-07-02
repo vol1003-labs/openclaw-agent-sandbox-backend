@@ -124,10 +124,23 @@ describe("syncFromRemote", () => {
     expect(io.downloadTree).not.toHaveBeenCalled();
   });
 
+  it("fails loudly when the pod-side du output is unparseable", async () => {
+    const { deps, io, run } = makeDeps({ workspaceAccess: "rw" });
+    run.mockResolvedValueOnce({
+      stdout: Buffer.from("du: cannot access '/workspace'\n"),
+      stderr: Buffer.alloc(0),
+      code: 0,
+    });
+    await expect(createWorkspaceSync(deps).syncFromRemote()).rejects.toThrow(
+      /pod workspace size/,
+    );
+    expect(io.downloadTree).not.toHaveBeenCalled();
+  });
+
   it("cleans the temp dir even when replace fails", async () => {
     const { deps, io } = makeDeps({ workspaceAccess: "rw" });
     io.replaceDirectoryContents.mockRejectedValueOnce(new Error("disk full"));
     await expect(createWorkspaceSync(deps).syncFromRemote()).rejects.toThrow(/disk full/);
-    expect(io.rm).toHaveBeenCalled();
+    expect(io.rm).toHaveBeenCalledWith("/tmp/sync-x", { recursive: true, force: true });
   });
 });

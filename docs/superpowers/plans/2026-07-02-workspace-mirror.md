@@ -1102,7 +1102,13 @@ export function createWorkspaceSync(deps: WorkspaceSyncDeps) {
         ...(signal ? { signal } : {}),
       });
       const podBytes = Number(duResult.stdout.toString().trim());
-      if (Number.isFinite(podBytes) && podBytes > cfg.maxSyncBytes) {
+      if (!Number.isFinite(podBytes) || podBytes < 0) {
+        throw new Error(
+          `agent-sandbox sync: could not determine pod workspace size before writeback ` +
+            `(du output: ${JSON.stringify(duResult.stdout.toString().trim().slice(0, 100))})`,
+        );
+      }
+      if (podBytes > cfg.maxSyncBytes) {
         throw sizeError(`pod:${cfg.workdir}`, podBytes, cfg.maxSyncBytes);
       }
       const tmp = await io.mkdtemp("agent-sandbox-sync-");
