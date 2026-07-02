@@ -23,11 +23,7 @@ const DEFAULTS: AgentSandboxPluginConfig = {
 };
 
 const STRING_KEYS = ["namespace", "warmPool", "container", "workdir", "agentWorkdir"] as const;
-const POSITIVE_INT_KEYS = [
-  "shutdownAfterSeconds",
-  "readyTimeoutSeconds",
-  "maxSyncBytes",
-] as const;
+const POSITIVE_INT_KEYS = ["shutdownAfterSeconds", "readyTimeoutSeconds", "maxSyncBytes"] as const;
 const KNOWN_KEYS: ReadonlySet<string> = new Set<string>([
   ...STRING_KEYS,
   ...POSITIVE_INT_KEYS,
@@ -68,7 +64,7 @@ export function resolveAgentSandboxPluginConfig(raw: unknown): AgentSandboxPlugi
     out[key] = v;
   }
 
-  const excl = input["syncExcludeDirs"];
+  const excl = input.syncExcludeDirs;
   if (excl !== undefined) {
     if (
       !Array.isArray(excl) ||

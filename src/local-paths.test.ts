@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -52,9 +52,9 @@ describe("resolveMirrorTarget", () => {
   });
   it("throws on escapes", () => {
     for (const filePath of ["/etc/passwd", "../../x", "/workspace/../etc"]) {
-      expect(() => resolveMirrorTarget({ mounts, filePath, containerWorkdir: "/workspace" })).toThrow(
-        /escapes/,
-      );
+      expect(() =>
+        resolveMirrorTarget({ mounts, filePath, containerWorkdir: "/workspace" }),
+      ).toThrow(/escapes/);
     }
   });
 });

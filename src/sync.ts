@@ -17,7 +17,8 @@ export const WRITEBACK_PROTECTED_DIRS = [".git", "hooks", "git-hooks"] as const;
 /** In-pod materialized skills live under the workspace; stripped from writeback. */
 const SKILLS_REMOTE_PARTS = [".openclaw", "sandbox-skills"] as const;
 
-const CLEAR_DIR_SCRIPT = 'mkdir -p -- "$1" && find "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +';
+const CLEAR_DIR_SCRIPT =
+  'mkdir -p -- "$1" && find "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +';
 const DU_BYTES_SCRIPT = 'du -sb -- "$1" | cut -f1';
 
 export type SyncIo = {

@@ -87,8 +87,8 @@ describe("workspace mirror config", () => {
     expect(() =>
       resolveAgentSandboxPluginConfig({ workdir: "/workspace", agentWorkdir: "/workspace/agent" }),
     ).toThrow(/agentWorkdir/);
-    expect(() =>
-      resolveAgentSandboxPluginConfig({ workdir: "/a/b", agentWorkdir: "/a" }),
-    ).toThrow(/agentWorkdir/);
+    expect(() => resolveAgentSandboxPluginConfig({ workdir: "/a/b", agentWorkdir: "/a" })).toThrow(
+      /agentWorkdir/,
+    );
   });
 });

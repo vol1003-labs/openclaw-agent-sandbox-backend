@@ -109,7 +109,9 @@ describe("syncFromRemote", () => {
   it("downloads to a temp dir, replaces with protections, cleans up", async () => {
     const { deps, io } = makeDeps({ workspaceAccess: "rw" });
     await createWorkspaceSync(deps).syncFromRemote();
-    expect(io.downloadTree).toHaveBeenCalledWith(expect.objectContaining({ localDir: "/tmp/sync-x" }));
+    expect(io.downloadTree).toHaveBeenCalledWith(
+      expect.objectContaining({ localDir: "/tmp/sync-x" }),
+    );
     expect(io.replaceDirectoryContents).toHaveBeenCalledWith({
       sourceDir: "/tmp/sync-x",
       targetDir: "/host/ws",
@@ -131,9 +133,7 @@ describe("syncFromRemote", () => {
       stderr: Buffer.alloc(0),
       code: 0,
     });
-    await expect(createWorkspaceSync(deps).syncFromRemote()).rejects.toThrow(
-      /pod workspace size/,
-    );
+    await expect(createWorkspaceSync(deps).syncFromRemote()).rejects.toThrow(/pod workspace size/);
     expect(io.downloadTree).not.toHaveBeenCalled();
   });
 

@@ -8,7 +8,8 @@ import type {
 import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
 import { BACKEND_ID } from "./constants.js";
 import type { BuildHandleArgs } from "./factory.js";
-import { createAgentSandboxFsBridge } from "./fs-bridge.js";
+import { createMirrorFsBridge, type RunInPod } from "./fs-bridge.js";
+import { createWorkspaceSync } from "./sync.js";
 import { buildWrapperArgv, EXEC_ENV_VAR } from "./wrapper-protocol.js";
 
 /** Host-side env for the spawned wrapper: sanitized host env + the in-pod env payload. */
@@ -23,7 +24,13 @@ export function buildRunShellInPodCommand(p: { script: string; args?: string[] }
   return ["/bin/sh", "-c", p.script, "agent-sandbox", ...(p.args ?? [])];
 }
 
-export function createAgentSandboxBackend(args: BuildHandleArgs): SandboxBackendHandle {
+export function createAgentSandboxBackend(
+  args: BuildHandleArgs,
+  syncOverride?: {
+    syncToRemote(signal?: AbortSignal): Promise<void>;
+    syncFromRemote(signal?: AbortSignal): Promise<void>;
+  },
+): SandboxBackendHandle {
   const { pluginConfig: cfg, claimName, podName, createParams, wrapperPath } = args;
 
   const wrapperArgvFor = (inPodCommand: string[], usePty: boolean, workdir?: string): string[] =>
@@ -39,7 +46,7 @@ export function createAgentSandboxBackend(args: BuildHandleArgs): SandboxBackend
 
   const dockerEnv = createParams.cfg.docker.env;
 
-  const runShellCommand = async (
+  const runShellCommand: RunInPod = async (
     params: SandboxBackendCommandParams,
   ): Promise<SandboxBackendCommandResult> => {
     const inPodCommand = buildRunShellInPodCommand({
@@ -49,6 +56,16 @@ export function createAgentSandboxBackend(args: BuildHandleArgs): SandboxBackend
     const argv = wrapperArgvFor(inPodCommand, false);
     return runBufferedWrapper(argv, params);
   };
+
+  const sync =
+    syncOverride ??
+    createWorkspaceSync({
+      cfg,
+      createParams,
+      run: runShellCommand,
+      wrapperArgvFor: (inPodCommand) => wrapperArgvFor(inPodCommand, false),
+      wrapperEnv: buildWrapperEnv({}),
+    });
 
   return {
     id: BACKEND_ID,
@@ -60,17 +77,32 @@ export function createAgentSandboxBackend(args: BuildHandleArgs): SandboxBackend
     configLabelKind: "WarmPool",
 
     async buildExecSpec({ command, workdir, env, usePty }): Promise<SandboxBackendExecSpec> {
+      // Host stays canonical: the Pod copy is rebuilt before every exec, so a
+      // failed sync must fail the exec rather than run against stale state.
+      await sync.syncToRemote();
       const inPodCommand = ["/bin/sh", "-c", command];
       return {
         argv: wrapperArgvFor(inPodCommand, usePty, workdir),
         env: buildWrapperEnv(env ?? {}),
         stdinMode: "pipe-open",
+        finalizeToken: { syncBack: true },
       };
+    },
+
+    async finalizeExec() {
+      // rw-gated internally; runs even on failed execs — partial artifacts
+      // beat silent loss.
+      await sync.syncFromRemote();
     },
 
     runShellCommand,
     createFsBridge: ({ sandbox }) =>
-      createAgentSandboxFsBridge({ run: runShellCommand, workdir: cfg.workdir, sandbox }),
+      createMirrorFsBridge({
+        run: runShellCommand,
+        workdir: cfg.workdir,
+        agentWorkdir: cfg.agentWorkdir,
+        sandbox,
+      }),
   };
 }
 

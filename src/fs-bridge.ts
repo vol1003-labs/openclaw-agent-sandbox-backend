@@ -94,7 +94,11 @@ export function createMirrorFsBridge(deps: {
       await safety(t, { allowMissingLeaf: true, allowFinalSymlink: false });
       const s = await stat(t.hostPath).catch(() => null);
       if (s === null) return null;
-      const type: SandboxFsStat["type"] = s.isFile() ? "file" : s.isDirectory() ? "directory" : "other";
+      const type: SandboxFsStat["type"] = s.isFile()
+        ? "file"
+        : s.isDirectory()
+          ? "directory"
+          : "other";
       return { type, size: s.size, mtimeMs: s.mtimeMs };
     },
 
