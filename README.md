@@ -90,4 +90,24 @@ rules:
     verbs: [get, create]
 ```
 
+## Claim lifecycle & orphaned claims
+
+The plugin creates and adopts `SandboxClaim`s but deliberately does minimal lifecycle
+management, mirroring OpenClaw's built-in sandbox backends:
+
+- **Reaping is the controller's job.** Every claim is created with
+  `spec.lifecycle.shutdownTime` = now + `shutdownAfterSeconds` (`shutdownPolicy:
+  Delete`), extended on each use. The plugin never deletes claims on its own — not
+  even when sandbox setup fails partway.
+- **Dead claims fail fast, not self-heal.** A claim whose Pod is gone and never comes
+  back (the controller does not recreate sandbox Pods) makes the backend fail with an
+  error naming the claim; it is not auto-replaced.
+- **Config changes can orphan claims.** Changing `namespace` leaves old claims where
+  the plugin no longer looks. Changing `warmPool` is only *reported* as a config
+  mismatch (`describeRuntime`); existing claims keep the pool they were created with.
+
+Orphaned or dead claims therefore linger until their `shutdownTime` TTL fires. To
+clean up immediately, remove the sandbox via OpenClaw (drives `removeRuntime`, which
+deletes the claim) or run `kubectl -n <namespace> delete sandboxclaim <claim-name>`.
+
 NetworkPolicy, quotas, and other cluster hardening are the operator's choice and out of scope.
