@@ -32,7 +32,7 @@
 - Consumes: nothing from other tasks.
 - Produces: `src/wrapper-protocol.ts` exporting `EXEC_ENV_VAR: "AGENT_SANDBOX_EXEC_ENV"`, `buildWrapperArgv(p): string[]`, `parseWrapperArgs(argv: string[]): WrapperArgs`, `type WrapperArgs` — all signatures identical to today. Task 2 imports `EXEC_ENV_VAR` and `buildWrapperArgv` from this new path.
 
-- [ ] **Step 1: Create `src/wrapper-protocol.ts`**
+- [x] **Step 1: Create `src/wrapper-protocol.ts`**
 
 Full content (bodies copied verbatim from the two old files; only the doc comment on `buildWrapperArgv` is new):
 
@@ -112,7 +112,7 @@ export function parseWrapperArgs(argv: string[]): WrapperArgs {
 }
 ```
 
-- [ ] **Step 2: Create `src/wrapper-protocol.test.ts`**
+- [x] **Step 2: Create `src/wrapper-protocol.test.ts`**
 
 Copy every `it(...)` block from `src/exec-spec.test.ts` and `src/wrapper-args.test.ts` unchanged into this file (imports now from `./wrapper-protocol.js`), then append this new round-trip describe block:
 
@@ -159,12 +159,12 @@ describe("round-trip", () => {
 });
 ```
 
-- [ ] **Step 3: Run the new test file — it must pass already**
+- [x] **Step 3: Run the new test file — it must pass already**
 
 Run: `npx vitest run src/wrapper-protocol.test.ts`
 Expected: PASS (all copied tests + 2 round-trip tests).
 
-- [ ] **Step 4: Repoint all imports and delete the old files**
+- [x] **Step 4: Repoint all imports and delete the old files**
 
 Find every consumer: `rg -l 'exec-spec|wrapper-args' index.ts src`
 Known hits to edit:
@@ -174,12 +174,12 @@ Known hits to edit:
 
 Then delete: `git rm src/exec-spec.ts src/exec-spec.test.ts src/wrapper-args.ts src/wrapper-args.test.ts`
 
-- [ ] **Step 5: Verify the whole suite**
+- [x] **Step 5: Verify the whole suite**
 
 Run: `npm run typecheck && npm test && npm run check`
 Expected: exit 0; vitest reports 12 test files (13 − 2 removed + 1 added), 56 + 2 = 58 tests passed.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add -A
