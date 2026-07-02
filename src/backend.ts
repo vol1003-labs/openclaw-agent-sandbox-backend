@@ -92,7 +92,15 @@ export function createAgentSandboxBackend(
     async finalizeExec() {
       // rw-gated internally; runs even on failed execs — partial artifacts
       // beat silent loss.
-      await sync.syncFromRemote();
+      try {
+        await sync.syncFromRemote();
+      } catch (err) {
+        // Design §6: a failed writeback must not flip a successful exec to
+        // failed — surface it loudly and keep the exec status truthful.
+        process.stderr.write(
+          `agent-sandbox sync: writeback failed: ${err instanceof Error ? err.message : String(err)}\n`,
+        );
+      }
     },
 
     runShellCommand,

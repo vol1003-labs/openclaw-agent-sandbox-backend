@@ -1,4 +1,4 @@
-import { mkdtemp as fsMkdtemp, rm as fsRm } from "node:fs/promises";
+import { mkdtemp as fsMkdtemp, rm as fsRm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { CreateSandboxBackendParams } from "openclaw/plugin-sdk/sandbox";
@@ -128,6 +128,9 @@ export function createWorkspaceSync(deps: WorkspaceSyncDeps) {
           ...(signal ? { signal } : {}),
         });
         await io.rm(path.join(tmp, ...SKILLS_REMOTE_PARTS), { recursive: true, force: true });
+        // Drop the skills parent if it is now empty so writeback does not
+        // plant an empty ".openclaw" directory in the host workspace.
+        await rmdir(path.join(tmp, SKILLS_REMOTE_PARTS[0] as string)).catch(() => {});
         await io.replaceDirectoryContents({
           sourceDir: tmp,
           targetDir: createParams.workspaceDir,

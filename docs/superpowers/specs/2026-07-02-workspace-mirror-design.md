@@ -57,7 +57,8 @@ The plugin layer does, per exec:
   workspace when `rw`.
 - **After exec**: full download to a temp dir, then replace local contents,
   **excluding `.git`, `hooks`, `git-hooks`** (blocks git-hook injection from the
-  sandbox) and never copying symlinks in either direction.
+  sandbox); symlinks are never dereferenced; writeback never copies symlinks and
+  never overwrites a local symlink (uploads carry symlink entries).
 - **File tools (mirror fs bridge)**: operate on the *local* workspace directly;
   each write/mkdir/remove/rename additionally pushes that single path to the remote.
 
@@ -82,7 +83,8 @@ Tar-over-`pods/exec`, structurally identical to OpenShell:
   Pod, stream stdout to a host temp dir, then replace the local workspace contents.
 - Writeback protections (ported from OpenShell verbatim in behavior):
   - never write back `.git`, `hooks`, `git-hooks`;
-  - never transfer symlinks in either direction; never overwrite a local symlink;
+  - symlinks are never dereferenced; writeback never copies symlinks and never
+    overwrites a local symlink (uploads carry symlink entries);
   - path-containment checks on every extracted entry (reject `..` and absolute
     paths in tar entries).
 - `workspaceAccess` semantics (matching docker/ssh/openshell, where the project

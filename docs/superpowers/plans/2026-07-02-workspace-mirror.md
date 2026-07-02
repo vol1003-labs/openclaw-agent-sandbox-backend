@@ -12,7 +12,7 @@
 
 - Branch: `feat/workspace-mirror`. Never commit to `main`.
 - New config keys and defaults (spec §1/§3): `agentWorkdir` = `"/agent-workspace"`, `syncExcludeDirs` = `[]`, `maxSyncBytes` = `536870912`.
-- Writeback always excludes `.git`, `hooks`, `git-hooks` (top-level names) and `.openclaw/sandbox-skills`; symlinks are never transferred in either direction; a local symlink is never overwritten.
+- Writeback always excludes `.git`, `hooks`, `git-hooks` (top-level names) and `.openclaw/sandbox-skills`; symlinks are never dereferenced; writeback never copies symlinks and never overwrites a local symlink (uploads carry symlink entries).
 - `workspaceAccess`: `none` → workspace uploaded only; `ro` → + agent workspace uploaded; `rw` → + skills upload and post-exec writeback. Writeback ONLY when `rw`.
 - Size breaches and upload failures fail the exec with actionable messages; never silently partial-sync.
 - All in-pod scripts take data as positional args (`"$1"`…), never interpolated into script text (existing repo convention).

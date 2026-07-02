@@ -66,11 +66,15 @@ the host after each exec; `ro`/`none` never write back — which *enforces* read
 tools operate on host paths directly and push each mutation into the Pod.
 
 Writeback protections: `.git`, `hooks`, and `git-hooks` are never written back
-(git-hook injection guard); symlinks are never transferred in either direction.
+(git-hook injection guard); symlinks are never dereferenced and never written back
+to the host, and existing host symlinks are never overwritten; host→pod uploads
+carry symlinks as plain link entries.
 
 Requirements: `tar` must be available in the runner container **and** in the
-OpenClaw host image. Transfers stream through the Kubernetes API server; size the
-`maxSyncBytes` cap and `syncExcludeDirs` accordingly for large workspaces.
+OpenClaw host image (GNU tar or bsdtar; their secure-by-default extraction rejects
+`..` and absolute tar members — busybox tar does not guarantee this). Transfers
+stream through the Kubernetes API server; size the `maxSyncBytes` cap and
+`syncExcludeDirs` accordingly for large workspaces.
 
 ## Host wiring
 

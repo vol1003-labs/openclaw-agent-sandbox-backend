@@ -171,4 +171,21 @@ describe("mirror sync wiring", () => {
     await handle.finalizeExec?.({ status: "completed", exitCode: 0, timedOut: false, token: {} });
     expect(calls).toEqual(["from"]);
   });
+
+  it("finalizeExec surfaces writeback failure without failing the exec", async () => {
+    const { sync } = makeSync();
+    sync.syncFromRemote.mockRejectedValueOnce(new Error("writeback broke"));
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const handle = createAgentSandboxBackend(baseArgs(), sync);
+      await expect(
+        handle.finalizeExec?.({ status: "completed", exitCode: 0, timedOut: false, token: {} }),
+      ).resolves.toBeUndefined();
+      expect(stderrSpy).toHaveBeenCalledWith(
+        expect.stringContaining("writeback failed: writeback broke"),
+      );
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
 });
