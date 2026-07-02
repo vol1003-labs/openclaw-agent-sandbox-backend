@@ -76,6 +76,15 @@ OpenClaw host image (GNU tar or bsdtar; their secure-by-default extraction rejec
 stream through the Kubernetes API server; size the `maxSyncBytes` cap and
 `syncExcludeDirs` accordingly for large workspaces.
 
+"Host is canonical" means the **gateway Pod's filesystem** is canonical: back the
+agent workspace and `sandbox.workspaceRoot` with a persistent volume (an ordinary
+RWO PVC on the gateway Pod), or a gateway restart destroys the canonical copies.
+
+See [docs/workspace-model.md](./docs/workspace-model.md) for the full directory
+model: which host/Pod directories exist, the config key that owns each, the
+gateway's scratch seeding, and the per-exec update flows per `workspaceAccess`
+mode.
+
 ## Host wiring
 
 This repo ships only the plugin. The plugin talks to Kubernetes **in-cluster only**
