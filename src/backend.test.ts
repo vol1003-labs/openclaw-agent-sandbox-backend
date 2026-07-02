@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildRunShellInPodCommand, createAgentSandboxBackend } from "./backend.js";
 import { resolveAgentSandboxPluginConfig } from "./config.js";
 import { EXEC_ENV_VAR } from "./wrapper-protocol.js";
@@ -16,6 +16,26 @@ const args = {
   wrapperPath: "/p/dist/exec-wrapper.js",
 };
 
+const noopSync = {
+  syncToRemote: async () => {},
+  syncFromRemote: async () => {},
+};
+
+const baseArgs = () =>
+  ({
+    pluginConfig: cfg,
+    claimName: "agent-sandbox-coding-deadbeef",
+    podName: "sb-1",
+    createParams: {
+      scopeKey: "agent:coding",
+      workspaceDir: "/host/ws",
+      agentWorkspaceDir: "/host/agent",
+      cfg: { workspaceAccess: "rw", docker: { env: { FOO: "bar" } } },
+    },
+    k8s: {},
+    wrapperPath: "/p/dist/exec-wrapper.js",
+  }) as any;
+
 describe("createAgentSandboxBackend handle", () => {
   it("has the strict id, runtimeId=claimName, workdir from config", () => {
     const h = createAgentSandboxBackend(args as any);
@@ -26,7 +46,7 @@ describe("createAgentSandboxBackend handle", () => {
   });
 
   it("buildExecSpec emits wrapper argv targeting the pod and passes exec env as JSON (not argv)", async () => {
-    const h = createAgentSandboxBackend(args as any);
+    const h = createAgentSandboxBackend(args as any, noopSync);
     const spec = await h.buildExecSpec({
       command: "echo hi",
       workdir: "/workspace",
@@ -45,13 +65,13 @@ describe("createAgentSandboxBackend handle", () => {
   });
 
   it("buildExecSpec uses --tty when usePty", async () => {
-    const h = createAgentSandboxBackend(args as any);
+    const h = createAgentSandboxBackend(args as any, noopSync);
     const spec = await h.buildExecSpec({ command: "bash", env: {}, usePty: true });
     expect(spec.argv).toContain("--tty");
   });
 
   it("buildExecSpec env does NOT carry removed TTL vars", async () => {
-    const h = createAgentSandboxBackend(args as any);
+    const h = createAgentSandboxBackend(args as any, noopSync);
     const spec = await h.buildExecSpec({ command: "x", env: {}, usePty: false });
     expect(spec.env).not.toHaveProperty("AGENT_SANDBOX_TTL_ACTIVE_SECONDS");
     expect(spec.env).not.toHaveProperty("AGENT_SANDBOX_TTL_IDLE_SECONDS");
@@ -108,5 +128,64 @@ describe("buildRunShellInPodCommand", () => {
       "id",
       "agent-sandbox",
     ]);
+  });
+});
+
+describe("mirror sync wiring", () => {
+  const makeSync = () => {
+    const calls: string[] = [];
+    return {
+      calls,
+      sync: {
+        syncToRemote: vi.fn(async () => {
+          calls.push("to");
+        }),
+        syncFromRemote: vi.fn(async () => {
+          calls.push("from");
+        }),
+      },
+    };
+  };
+
+  it("buildExecSpec syncs to remote before returning and sets a finalize token", async () => {
+    const { sync, calls } = makeSync();
+    const handle = createAgentSandboxBackend(baseArgs(), sync);
+    const spec = await handle.buildExecSpec({ command: "ls", env: {}, usePty: false });
+    expect(calls).toEqual(["to"]);
+    expect(spec.finalizeToken).toBeDefined();
+    expect(spec.argv.length).toBeGreaterThan(0);
+  });
+
+  it("buildExecSpec propagates sync failures (exec must not run stale)", async () => {
+    const { sync } = makeSync();
+    sync.syncToRemote.mockRejectedValueOnce(new Error("upload broke"));
+    const handle = createAgentSandboxBackend(baseArgs(), sync);
+    await expect(handle.buildExecSpec({ command: "ls", env: {}, usePty: false })).rejects.toThrow(
+      /upload broke/,
+    );
+  });
+
+  it("finalizeExec syncs from remote", async () => {
+    const { sync, calls } = makeSync();
+    const handle = createAgentSandboxBackend(baseArgs(), sync);
+    await handle.finalizeExec?.({ status: "completed", exitCode: 0, timedOut: false, token: {} });
+    expect(calls).toEqual(["from"]);
+  });
+
+  it("finalizeExec surfaces writeback failure without failing the exec", async () => {
+    const { sync } = makeSync();
+    sync.syncFromRemote.mockRejectedValueOnce(new Error("writeback broke"));
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const handle = createAgentSandboxBackend(baseArgs(), sync);
+      await expect(
+        handle.finalizeExec?.({ status: "completed", exitCode: 0, timedOut: false, token: {} }),
+      ).resolves.toBeUndefined();
+      expect(stderrSpy).toHaveBeenCalledWith(
+        expect.stringContaining("writeback failed: writeback broke"),
+      );
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 });

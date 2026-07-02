@@ -3,8 +3,11 @@ export type AgentSandboxPluginConfig = {
   warmPool: string;
   container: string;
   workdir: string;
+  agentWorkdir: string;
   shutdownAfterSeconds: number;
   readyTimeoutSeconds: number;
+  syncExcludeDirs: string[];
+  maxSyncBytes: number;
 };
 
 const DEFAULTS: AgentSandboxPluginConfig = {
@@ -12,13 +15,20 @@ const DEFAULTS: AgentSandboxPluginConfig = {
   warmPool: "openclaw-runner",
   container: "runner",
   workdir: "/workspace",
+  agentWorkdir: "/agent-workspace",
   shutdownAfterSeconds: 86400,
   readyTimeoutSeconds: 120,
+  syncExcludeDirs: [],
+  maxSyncBytes: 536870912,
 };
 
-const STRING_KEYS = ["namespace", "warmPool", "container", "workdir"] as const;
-const POSITIVE_INT_KEYS = ["shutdownAfterSeconds", "readyTimeoutSeconds"] as const;
-const KNOWN_KEYS: ReadonlySet<string> = new Set<string>([...STRING_KEYS, ...POSITIVE_INT_KEYS]);
+const STRING_KEYS = ["namespace", "warmPool", "container", "workdir", "agentWorkdir"] as const;
+const POSITIVE_INT_KEYS = ["shutdownAfterSeconds", "readyTimeoutSeconds", "maxSyncBytes"] as const;
+const KNOWN_KEYS: ReadonlySet<string> = new Set<string>([
+  ...STRING_KEYS,
+  ...POSITIVE_INT_KEYS,
+  "syncExcludeDirs",
+]);
 
 export function resolveAgentSandboxPluginConfig(raw: unknown): AgentSandboxPluginConfig {
   if (raw == null) return { ...DEFAULTS };
@@ -52,6 +62,35 @@ export function resolveAgentSandboxPluginConfig(raw: unknown): AgentSandboxPlugi
       throw new Error(`agent-sandbox config: "${key}" must be a number >= 1`);
     }
     out[key] = v;
+  }
+
+  const excl = input.syncExcludeDirs;
+  if (excl !== undefined) {
+    if (
+      !Array.isArray(excl) ||
+      excl.some((e) => typeof e !== "string" || e.length === 0 || e.includes("/"))
+    ) {
+      throw new Error(
+        'agent-sandbox config: "syncExcludeDirs" must be an array of bare directory names (no "/")',
+      );
+    }
+    out.syncExcludeDirs = [...(excl as string[])];
+  }
+
+  // Overlapping mount roots would make one workspace shadow the other in the Pod.
+  // Trailing slashes are stripped with a scan, not `/\/+$/` — the end-anchored
+  // repetition is ambiguous and quadratic on long slash runs (CodeQL ReDoS).
+  const norm = (p: string) => {
+    let end = p.length;
+    while (end > 1 && p[end - 1] === "/") end--;
+    return p.slice(0, end) || "/";
+  };
+  const wd = norm(out.workdir);
+  const awd = norm(out.agentWorkdir);
+  if (wd === awd || awd.startsWith(`${wd}/`) || wd.startsWith(`${awd}/`)) {
+    throw new Error(
+      `agent-sandbox config: "agentWorkdir" (${out.agentWorkdir}) must not equal or nest with "workdir" (${out.workdir})`,
+    );
   }
   return out;
 }

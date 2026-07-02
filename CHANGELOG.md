@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat: workspace mirroring (OpenShell-style). Host workspace is synced into the
+  sandbox Pod before each exec and written back after (rw only), with
+  `syncExcludeDirs`/`maxSyncBytes` guards, a local-first fs bridge, and git-hook/
+  symlink writeback protections. New config: `agentWorkdir`, `syncExcludeDirs`,
+  `maxSyncBytes`. The runner image and host now require `tar`.
+
 ## [0.2.1] - 2026-07-01
 
 ### Fixed
