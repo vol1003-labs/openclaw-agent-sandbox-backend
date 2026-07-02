@@ -305,12 +305,13 @@ function deadClaimK8s(opts: { sandboxGone?: boolean } = {}) {
 
 it("fails fast on a dead claim: no delete, no recreate, message names the remedy (#20)", async () => {
   const { k8s, deleteClaim, createClaim } = deadClaimK8s();
+  const clock = virtualClock();
   const factory = createAgentSandboxBackendFactory({
     pluginConfig: cfgLong,
     k8s,
     wrapperPath: "/p",
     buildHandle: handleStub,
-    ...virtualClock(),
+    ...clock,
   } as any);
   const err = await factory(createParams as any).then(
     () => {
@@ -323,6 +324,7 @@ it("fails fast on a dead claim: no delete, no recreate, message names the remedy
   // Fail fast well before the 30s ready timeout: detection, not the timeout backstop.
   expect(deleteClaim).not.toHaveBeenCalled();
   expect(createClaim).not.toHaveBeenCalled();
+  expect(clock.now().getTime()).toBeLessThan(10_000);
 });
 
 it("fails fast when the claim's assigned Sandbox itself is gone (broken binding)", async () => {

@@ -1,6 +1,6 @@
 # Issue #20 Responsibility Reduction Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Dissolve the #20 concurrency race by removing the factory's failure rollback and dead-claim delete+recreate self-heal; dead claims fail fast with a remediation message, and the README documents that orphaned claims are reaped by the controller's TTL.
 
@@ -29,7 +29,7 @@
 - Consumes: existing `ensureClaim`, `waitForBoundReadyPod`, `DeadClaimError` in `src/factory.ts`.
 - Produces: `ensureClaim(p): Promise<void>` (no longer returns `{ createdByUs }`); `DeadClaimError` constructor becomes `constructor(claimName: string)` (the `claim` field is dropped — nothing reads it anymore). `createAgentSandboxBackendFactory` signature unchanged.
 
-- [ ] **Step 1: Rewrite the affected tests to the new behavior**
+- [x] **Step 1: Rewrite the affected tests to the new behavior**
 
 In `src/factory.test.ts`:
 
@@ -141,12 +141,12 @@ it("fails fast when the claim's assigned Sandbox itself is gone (broken binding)
 
 Keep unchanged: the create test, the adopt test, the 409-race test (except the comment in 1c), the pod-name-annotation test, the #17 re-resolve test, the transient-miss test, and the quota test.
 
-- [ ] **Step 2: Run the tests to verify the new ones fail**
+- [x] **Step 2: Run the tests to verify the new ones fail**
 
 Run: `npx vitest run src/factory.test.ts`
 Expected: FAIL — the two dead-claim tests fail because the current factory still deletes+recreates (`deleteClaim`/`createClaim` get called; message lacks "delete sandboxclaim"), and the no-rollback test fails on `deleteClaim` having been called.
 
-- [ ] **Step 3: Rewrite `src/factory.ts`**
+- [x] **Step 3: Rewrite `src/factory.ts`**
 
 3a. Imports: drop `MANAGED_BY_LABEL, MANAGED_BY_VALUE` — the `./constants.js` import statement disappears entirely. All other imports stay (`isClaimReady` and `SandboxClaimObject` are still used by `waitForBoundReadyPod`).
 
@@ -286,12 +286,12 @@ async function ensureClaim(p: {
 
 3f. Everything inside `waitForBoundReadyPod` stays as is, except the two `DeadClaimError` constructor calls from 3b. The `SandboxClaimObject` type import stays (still used by `resolveFromClaim`'s return type).
 
-- [ ] **Step 4: Run the full test suite and static checks**
+- [x] **Step 4: Run the full test suite and static checks**
 
 Run: `npx vitest run && npm run build && npx biome check src/`
 Expected: all tests PASS, build clean, biome clean (the removed imports would otherwise flag).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/factory.ts src/factory.test.ts
@@ -320,7 +320,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 - Consumes: nothing from Task 1 (prose only; must agree with Task 1's fail-fast message).
 - Produces: nothing consumed by other tasks.
 
-- [ ] **Step 1: Insert the lifecycle section**
+- [x] **Step 1: Insert the lifecycle section**
 
 Add before the `NetworkPolicy, quotas, ...` closing paragraph:
 
@@ -346,12 +346,12 @@ clean up immediately, remove the sandbox via OpenClaw (drives `removeRuntime`, w
 deletes the claim) or run `kubectl -n <namespace> delete sandboxclaim <claim-name>`.
 ```
 
-- [ ] **Step 2: Sanity-check rendering**
+- [x] **Step 2: Sanity-check rendering**
 
 Run: `grep -n "Claim lifecycle" README.md`
 Expected: the heading appears once, after the RBAC block and before the NetworkPolicy paragraph.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add README.md
@@ -370,17 +370,17 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>"
 **Interfaces:**
 - Consumes: Tasks 1-2 committed on `fix/review-issues-14-15-16-17`.
 
-- [ ] **Step 1: Full verification**
+- [x] **Step 1: Full verification**
 
 Run: `npx vitest run && npm run build && npx biome check src/`
 Expected: everything green. Also `git status` must be clean.
 
-- [ ] **Step 2: Comment on #14 recording the reversal**
+- [x] **Step 2: Comment on #14 recording the reversal**
 
 ```bash
 gh issue comment 14 --repo vol1003-labs/openclaw-agent-sandbox-backend --body "Design reversal (from the #20 follow-up): the auto delete+recreate recovery added for this issue is removed again. Comparing against OpenClaw's built-in backends showed neither failure rollback nor broken-runtime recovery is a backend responsibility, and the delete window it opened is exactly what made #20 racy. Dead claims are still *detected* early (no full-timeout burn) but now fail fast with a removal remedy (OpenClaw sandbox remove / kubectl delete sandboxclaim); orphans are reaped by the controller's shutdownTime TTL. See docs/superpowers/specs/2026-07-02-issue-20-responsibility-reduction-design.md."
 ```
 
-- [ ] **Step 3: Ensure the eventual PR closes #20**
+- [x] **Step 3: Ensure the eventual PR closes #20**
 
 When the branch's PR is created/updated (finishing-a-development-branch), the PR body must contain `Closes #20`. Do not close #20 manually.

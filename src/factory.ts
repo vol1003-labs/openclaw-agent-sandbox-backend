@@ -178,7 +178,7 @@ async function waitForBoundReadyPod(p: {
   ns: string;
   claimName: string;
   cfg: AgentSandboxPluginConfig;
-  /** Absolute epoch-ms deadline — shared across recovery, see readyDeadline. */
+  /** Absolute epoch-ms deadline (the readyTimeoutSeconds budget), see readyDeadline. */
   deadline: number;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
