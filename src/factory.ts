@@ -43,7 +43,12 @@ export type FactoryDeps = {
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** Consecutive getPod misses (~2s at the 500ms poll) before re-resolving the Pod name. */
+/**
+ * Consecutive getPod misses (~2s at the 500ms poll) before re-resolving the Pod name.
+ * Note: with readyTimeoutSeconds below ~3s the deadline allows fewer polls than this
+ * threshold, so re-resolution/dead-claim detection never fires and the wait degrades
+ * to the plain timeout backstop.
+ */
 const MISSING_POD_RERESOLVE_THRESHOLD = 4;
 
 /**
@@ -116,13 +121,15 @@ export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBack
           // Self-heal (once): replace the dead claim we manage and wait again.
           recreated = true;
           await k8s.deleteClaim(ns, claimName);
+          await waitForClaimDeletion({ k8s, ns, claimName, cfg, now, sleep });
           ({ createdByUs } = await ensureClaim({
             k8s,
             ns,
             claimName,
             scopeKey: createParams.scopeKey,
             warmPool: cfg.warmPool,
-            shutdownTime,
+            // Recompute: up to readyTimeoutSeconds may have passed since entry.
+            shutdownTime: computeRfc3339(now(), cfg.shutdownAfterSeconds),
           }));
           continue;
         }
@@ -186,6 +193,30 @@ async function ensureClaim(p: {
   }
 }
 
+/**
+ * deleteClaim resolves when the API server ACCEPTS the delete, not when the object
+ * is gone (finalizers / deletion grace period). Wait until it actually disappears,
+ * so the follow-up ensureClaim creates a fresh claim instead of adopting the
+ * terminating one.
+ */
+async function waitForClaimDeletion(p: {
+  k8s: SandboxK8sApi;
+  ns: string;
+  claimName: string;
+  cfg: AgentSandboxPluginConfig;
+  now: () => Date;
+  sleep: (ms: number) => Promise<void>;
+}): Promise<void> {
+  const deadline = p.now().getTime() + p.cfg.readyTimeoutSeconds * 1000;
+  while (p.now().getTime() < deadline) {
+    if ((await p.k8s.getClaim(p.ns, p.claimName)) == null) return;
+    await p.sleep(500);
+  }
+  throw new Error(
+    `agent-sandbox: dead claim ${p.claimName} was deleted but is still terminating after ${p.cfg.readyTimeoutSeconds}s`,
+  );
+}
+
 async function waitForBoundReadyPod(p: {
   k8s: SandboxK8sApi;
   ns: string;
@@ -199,9 +230,11 @@ async function waitForBoundReadyPod(p: {
   let consecutiveMisses = 0;
 
   // Read the claim and re-derive the Pod name from its assigned Sandbox.
+  // brokenBinding: the claim's annotation names a Sandbox that no longer exists.
   const resolveFromClaim = async (): Promise<{
     claim: SandboxClaimObject;
     podName: string | undefined;
+    brokenBinding: boolean;
   }> => {
     const claim = await p.k8s.getClaim(p.ns, p.claimName);
     if (claim == null) {
@@ -209,17 +242,30 @@ async function waitForBoundReadyPod(p: {
     }
     const sandboxName = readAssignedSandboxName(claim);
     let name: string | undefined;
+    let brokenBinding = false;
     if (sandboxName !== undefined) {
       const sandbox = await p.k8s.getSandbox(p.ns, sandboxName);
       if (sandbox !== null) name = resolvePodName(sandbox);
+      else brokenBinding = true;
     }
-    return { claim, podName: name };
+    return { claim, podName: name, brokenBinding };
   };
 
   while (p.now().getTime() < deadline) {
     if (podName === undefined) {
-      ({ podName } = await resolveFromClaim());
-      consecutiveMisses = 0;
+      const re = await resolveFromClaim();
+      podName = re.podName;
+      if (podName === undefined) {
+        // Unbound. An unassigned claim is normal startup, but a binding that keeps
+        // pointing at a gone Sandbox on a not-Ready claim is dead — the controller
+        // will not rebind it.
+        consecutiveMisses = re.brokenBinding ? consecutiveMisses + 1 : 0;
+        if (consecutiveMisses >= MISSING_POD_RERESOLVE_THRESHOLD && !isClaimReady(re.claim)) {
+          throw new DeadClaimError(re.claim, p.claimName);
+        }
+      } else {
+        consecutiveMisses = 0;
+      }
     }
 
     if (podName !== undefined) {
@@ -231,12 +277,15 @@ async function waitForBoundReadyPod(p: {
         // re-derive the name instead of polling a ghost until the deadline.
         if (consecutiveMisses >= MISSING_POD_RERESOLVE_THRESHOLD) {
           const re = await resolveFromClaim();
-          if (re.podName !== podName) {
-            podName = re.podName; // replaced (or unbound — next loop re-resolves)
+          if (re.podName !== undefined && re.podName !== podName) {
+            podName = re.podName; // replaced under a new name
           } else if (!isClaimReady(re.claim)) {
-            // Same gone Pod, claim not Ready: the controller will not bring this
-            // back (it never recreates sandbox Pods) — surface it to the factory.
+            // Same gone Pod — or the Sandbox binding vanished — on a not-Ready
+            // claim: the controller will not bring this back (it never recreates
+            // sandbox Pods) — surface it to the factory.
             throw new DeadClaimError(re.claim, p.claimName);
+          } else {
+            podName = re.podName; // claim reports Ready; trust the fresh resolution
           }
           consecutiveMisses = 0;
         }

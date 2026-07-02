@@ -284,9 +284,17 @@ it("does not re-resolve on a transient getPod miss below the threshold", async (
 });
 
 /** Stateful fake for the dead-claim scenarios: an existing dead claim that we may
- *  delete and recreate. `sb-dead`'s Pod never exists; `sb-new`'s Pod is ready. */
-function deadClaimK8s(opts: { labels: Record<string, string> }) {
+ *  delete and recreate. `sb-dead`'s Pod never exists; `sb-new`'s Pod is ready.
+ *  sandboxGone: the dead claim's assigned Sandbox object itself no longer exists.
+ *  deletionTakesPolls: after deleteClaim, getClaim keeps returning the terminating
+ *  claim for N calls before it reads as gone (finalizer / grace-period delay). */
+function deadClaimK8s(opts: {
+  labels: Record<string, string>;
+  sandboxGone?: boolean;
+  deletionTakesPolls?: number;
+}) {
   let phase: "dead" | "deleted" | "recreated" = "dead";
+  let terminatingReads = opts.deletionTakesPolls ?? 0;
   const deadClaim = {
     metadata: {
       name: "x",
@@ -311,11 +319,20 @@ function deadClaimK8s(opts: { labels: Record<string, string> }) {
     return newClaim as any;
   });
   const k8s = fakeK8s({
-    getClaim: async () =>
-      (phase === "dead" ? deadClaim : phase === "recreated" ? newClaim : null) as any,
+    getClaim: async () => {
+      if (phase === "dead") return deadClaim as any;
+      if (phase === "recreated") return newClaim as any;
+      // deleted: still visible (terminating) for the first N reads
+      if (terminatingReads > 0) {
+        terminatingReads -= 1;
+        return deadClaim as any;
+      }
+      return null;
+    },
     deleteClaim: deleteClaim as any,
     createClaim: createClaim as any,
-    getSandbox: async (_ns: string, name: string) => ({ metadata: { name } }),
+    getSandbox: async (_ns: string, name: string) =>
+      opts.sandboxGone && name === "sb-dead" ? null : { metadata: { name } },
     getPod: async (_ns: string, name: string) => (name === "sb-new" ? readyPod : null),
   });
   return { k8s, deleteClaim, createClaim };
@@ -339,6 +356,50 @@ it("deletes and recreates a dead claim carrying our managed-by label (#14)", asy
   await factory(createParams as any);
   expect(deleteClaim).toHaveBeenCalledOnce();
   expect(createClaim).toHaveBeenCalledOnce();
+  expect(capturedPodName).toBe("sb-new");
+});
+
+it("detects a dead claim whose assigned Sandbox itself is gone, and heals it (#14)", async () => {
+  const { k8s, deleteClaim, createClaim } = deadClaimK8s({
+    labels: { [MANAGED_BY_LABEL]: MANAGED_BY_VALUE },
+    sandboxGone: true, // annotation points at a reaped Sandbox — Pod name never resolves
+  });
+  let capturedPodName: string | undefined;
+  const factory = createAgentSandboxBackendFactory({
+    pluginConfig: cfgLong,
+    k8s,
+    wrapperPath: "/p",
+    buildHandle: (args: any) => {
+      capturedPodName = args.podName;
+      return handleStub(args);
+    },
+    ...virtualClock(),
+  } as any);
+  await factory(createParams as any);
+  expect(deleteClaim).toHaveBeenCalledOnce();
+  expect(createClaim).toHaveBeenCalledOnce();
+  expect(capturedPodName).toBe("sb-new");
+});
+
+it("waits out a slow (terminating) claim deletion before recreating", async () => {
+  const { k8s, deleteClaim, createClaim } = deadClaimK8s({
+    labels: { [MANAGED_BY_LABEL]: MANAGED_BY_VALUE },
+    deletionTakesPolls: 3, // finalizer keeps the claim visible for a few reads
+  });
+  let capturedPodName: string | undefined;
+  const factory = createAgentSandboxBackendFactory({
+    pluginConfig: cfgLong,
+    k8s,
+    wrapperPath: "/p",
+    buildHandle: (args: any) => {
+      capturedPodName = args.podName;
+      return handleStub(args);
+    },
+    ...virtualClock(),
+  } as any);
+  await factory(createParams as any);
+  expect(deleteClaim).toHaveBeenCalledOnce();
+  expect(createClaim).toHaveBeenCalledOnce(); // created FRESH, not adopted while terminating
   expect(capturedPodName).toBe("sb-new");
 });
 
