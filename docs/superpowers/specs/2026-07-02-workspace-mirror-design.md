@@ -85,9 +85,13 @@ Tar-over-`pods/exec`, structurally identical to OpenShell:
   - never transfer symlinks in either direction; never overwrite a local symlink;
   - path-containment checks on every extracted entry (reject `..` and absolute
     paths in tar entries).
-- `workspaceAccess` semantics: `none` → no sync at all (current behavior);
-  `ro` → upload only, **no writeback** (this *enforces* ro, which mounts cannot do
-  here); `rw` → bidirectional + skills.
+- `workspaceAccess` semantics (matching docker/ssh/openshell, where the project
+  workspace is always exposed and `none` gates only the *agent* workspace and
+  writes): `none` → workspace uploaded, no agent workspace, no writeback;
+  `ro` → workspace + agent workspace uploaded, no writeback; `rw` → bidirectional
+  + skills. Withholding writeback on `none`/`ro` *enforces* read-only, which
+  mounts cannot do here — and is deliberately stricter than OpenShell, whose
+  mirror writeback is not gated on `workspaceAccess`.
 
 `tar` becomes a documented requirement of both the runner image and the host Pod
 image (README "Host wiring").
