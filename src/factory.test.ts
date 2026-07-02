@@ -201,6 +201,83 @@ it("resolves the Pod name from the Sandbox pod-name annotation (warm-pool adopti
   expect(getPod).toHaveBeenCalledWith(cfg.namespace, "warm-pod-xyz");
 });
 
+const cfgLong = resolveAgentSandboxPluginConfig({ readyTimeoutSeconds: 30 });
+const readyPod = {
+  status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] },
+} as PodLike;
+
+function virtualClock() {
+  let nowMs = 0;
+  return {
+    sleep: async (ms: number) => {
+      nowMs += ms;
+    },
+    now: () => new Date(nowMs),
+  };
+}
+
+it("re-resolves the Pod name when the bound Pod is replaced under a different name (#17)", async () => {
+  const getSandbox = vi
+    .fn()
+    // first resolution: annotation points at the soon-to-be-deleted Pod
+    .mockResolvedValueOnce({
+      metadata: { name: "sb-1", annotations: { [SANDBOX_POD_NAME_ANNOTATION]: "pod-old" } },
+    })
+    // any later resolution: controller re-pointed the Sandbox at a new Pod
+    .mockResolvedValue({
+      metadata: { name: "sb-1", annotations: { [SANDBOX_POD_NAME_ANNOTATION]: "pod-new" } },
+    });
+  const getPod = vi.fn(async (_ns: string, name: string) => (name === "pod-new" ? readyPod : null));
+  let capturedPodName: string | undefined;
+  const k8s = fakeK8s({
+    getClaim: async () =>
+      ({
+        metadata: { name: "x", annotations: { [ASSIGNED_SANDBOX_NAME_ANNOTATION]: "sb-1" } },
+        status: { conditions: [{ type: "Ready", status: "False" }] },
+      }) as any,
+    getSandbox: getSandbox as any,
+    getPod: getPod as any,
+  });
+  const factory = createAgentSandboxBackendFactory({
+    pluginConfig: cfgLong,
+    k8s,
+    wrapperPath: "/p",
+    buildHandle: (args: any) => {
+      capturedPodName = args.podName;
+      return handleStub(args);
+    },
+    ...virtualClock(),
+  } as any);
+  await factory(createParams as any);
+  expect(capturedPodName).toBe("pod-new");
+});
+
+it("does not re-resolve on a transient getPod miss below the threshold", async () => {
+  const getSandbox = vi.fn(async (_ns: string, name: string) => ({ metadata: { name } }));
+  const getPod = vi
+    .fn()
+    .mockResolvedValueOnce(null) // two transient misses...
+    .mockResolvedValueOnce(null)
+    .mockResolvedValue(readyPod); // ...then the pod shows up
+  const k8s = fakeK8s({
+    getClaim: async () =>
+      ({
+        metadata: { name: "x", annotations: { [ASSIGNED_SANDBOX_NAME_ANNOTATION]: "sb-1" } },
+      }) as any,
+    getSandbox: getSandbox as any,
+    getPod: getPod as any,
+  });
+  const factory = createAgentSandboxBackendFactory({
+    pluginConfig: cfgLong,
+    k8s,
+    wrapperPath: "/p",
+    buildHandle: handleStub,
+    ...virtualClock(),
+  } as any);
+  await factory(createParams as any);
+  expect(getSandbox).toHaveBeenCalledTimes(1); // initial resolution only — no re-resolve churn
+});
+
 it("surfaces quota errors without rollback (nothing was created)", async () => {
   const { QuotaExceededError } = await import("./k8s-client.js");
   const deleteClaim = vi.fn();

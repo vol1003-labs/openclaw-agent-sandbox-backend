@@ -7,8 +7,10 @@ import { createAgentSandboxBackend } from "./backend.js";
 import type { AgentSandboxPluginConfig } from "./config.js";
 import {
   AlreadyExistsError,
+  isClaimReady,
   isPodReady,
   QuotaExceededError,
+  type SandboxClaimObject,
   type SandboxK8sApi,
 } from "./k8s-client.js";
 import {
@@ -39,6 +41,25 @@ export type FactoryDeps = {
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Consecutive getPod misses (~2s at the 500ms poll) before re-resolving the Pod name. */
+const MISSING_POD_RERESOLVE_THRESHOLD = 4;
+
+/**
+ * The adopted/created claim is not Ready and its resolved Pod is gone.
+ * The agent-sandbox controller never recreates a dead Pod (singleton workload),
+ * so this claim will not recover on its own — see isClaimReady.
+ */
+export class DeadClaimError extends Error {
+  readonly claim: SandboxClaimObject;
+  constructor(claim: SandboxClaimObject, claimName: string) {
+    super(
+      `agent-sandbox: claim ${claimName} is dead (not Ready and its Pod is gone; ` +
+        `the controller does not recreate sandbox Pods)`,
+    );
+    this.claim = claim;
+  }
+}
 
 export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBackendFactory {
   const now = deps.now ?? (() => new Date());
@@ -144,24 +165,53 @@ async function waitForBoundReadyPod(p: {
 }): Promise<string> {
   const deadline = p.now().getTime() + p.cfg.readyTimeoutSeconds * 1000;
   let podName: string | undefined;
+  let consecutiveMisses = 0;
+
+  // Read the claim and re-derive the Pod name from its assigned Sandbox.
+  const resolveFromClaim = async (): Promise<{
+    claim: SandboxClaimObject;
+    podName: string | undefined;
+  }> => {
+    const claim = await p.k8s.getClaim(p.ns, p.claimName);
+    if (claim == null) {
+      throw new Error(`agent-sandbox: claim ${p.claimName} disappeared while waiting for bind`);
+    }
+    const sandboxName = readAssignedSandboxName(claim);
+    let name: string | undefined;
+    if (sandboxName !== undefined) {
+      const sandbox = await p.k8s.getSandbox(p.ns, sandboxName);
+      if (sandbox !== null) name = resolvePodName(sandbox);
+    }
+    return { claim, podName: name };
+  };
 
   while (p.now().getTime() < deadline) {
-    // If we don't yet know the Pod name, re-read the claim to pick up the annotation.
     if (podName === undefined) {
-      const claim = await p.k8s.getClaim(p.ns, p.claimName);
-      if (claim == null) {
-        throw new Error(`agent-sandbox: claim ${p.claimName} disappeared while waiting for bind`);
-      }
-      const sandboxName = readAssignedSandboxName(claim);
-      if (sandboxName !== undefined) {
-        const sandbox = await p.k8s.getSandbox(p.ns, sandboxName);
-        if (sandbox !== null) podName = resolvePodName(sandbox);
-      }
+      ({ podName } = await resolveFromClaim());
+      consecutiveMisses = 0;
     }
 
     if (podName !== undefined) {
       const pod = await p.k8s.getPod(p.ns, podName);
       if (pod !== null && isPodReady(pod)) return podName;
+      if (pod === null) {
+        consecutiveMisses += 1;
+        // The annotation-named Pod may be stale: after enough consecutive misses,
+        // re-derive the name instead of polling a ghost until the deadline.
+        if (consecutiveMisses >= MISSING_POD_RERESOLVE_THRESHOLD) {
+          const re = await resolveFromClaim();
+          if (re.podName !== podName) {
+            podName = re.podName; // replaced (or unbound — next loop re-resolves)
+          } else if (!isClaimReady(re.claim)) {
+            // Same gone Pod, claim not Ready: the controller will not bring this
+            // back (it never recreates sandbox Pods) — surface it to the factory.
+            throw new DeadClaimError(re.claim, p.claimName);
+          }
+          consecutiveMisses = 0;
+        }
+      } else {
+        consecutiveMisses = 0; // pod exists, just not Ready yet
+      }
     }
 
     await p.sleep(500);
