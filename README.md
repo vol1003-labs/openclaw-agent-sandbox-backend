@@ -50,8 +50,27 @@ All keys are optional; defaults are shown. Provide overrides via the plugin conf
 | `workdir` | `/workspace` | Working directory for exec sessions. |
 | `shutdownAfterSeconds` | `86400` | Sandbox hard shutdown deadline (set to now+this at factory; a zombie-sandbox safeguard). |
 | `readyTimeoutSeconds` | `120` | Max wait for the bound sandbox Pod to become Ready. |
+| `agentWorkdir` | `/agent-workspace` | In-pod mount point for the agent workspace (`workspaceAccess` ≠ `none`). Must not nest with `workdir`. |
+| `syncExcludeDirs` | `[]` | Top-level directory names excluded from workspace sync in both directions (e.g. `["node_modules"]`). |
+| `maxSyncBytes` | `536870912` | Per-directory size cap for each sync transfer; breaching it fails the exec. |
 
 Per-exec env is passed to the in-pod command via `env KEY=value` (consistent with OpenClaw's other sandbox backends); truly sensitive secrets should be mounted as files via the host Pod spec rather than passed as exec env.
+
+## Workspace mirroring
+
+The host workspace is canonical; the Pod copy is disposable. Before every exec the
+plugin clears the Pod workspace and re-uploads the host workspace (streamed tar over
+`pods/exec`). With `workspaceAccess: "rw"`, the Pod workspace is downloaded back to
+the host after each exec; `ro`/`none` never write back — which *enforces* read-only.
+`none` still uploads the project workspace but exposes no agent workspace. File
+tools operate on host paths directly and push each mutation into the Pod.
+
+Writeback protections: `.git`, `hooks`, and `git-hooks` are never written back
+(git-hook injection guard); symlinks are never transferred in either direction.
+
+Requirements: `tar` must be available in the runner container **and** in the
+OpenClaw host image. Transfers stream through the Kubernetes API server; size the
+`maxSyncBytes` cap and `syncExcludeDirs` accordingly for large workspaces.
 
 ## Host wiring
 
@@ -62,8 +81,8 @@ in the target `namespace`:
 - **agent-sandbox controller + CRDs** — [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox)
   installed (`SandboxClaim`, `Sandbox`, `WarmPool`).
 - **A `WarmPool`** (default `openclaw-runner`) whose Pod template has the runner container
-  (default `runner`) providing `python3` + GNU coreutils (for the file-tool bridge) and the
-  `workdir` (default `/workspace`).
+  (default `runner`) providing `python3`, GNU coreutils (for the file-tool bridge), and `tar`
+  (for workspace mirroring), and the `workdir` (default `/workspace`).
 - **RBAC** binding the host's ServiceAccount to the Role below.
 
 ```yaml
