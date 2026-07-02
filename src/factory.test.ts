@@ -292,6 +292,7 @@ function deadClaimK8s(opts: {
   labels: Record<string, string>;
   sandboxGone?: boolean;
   deletionTakesPolls?: number;
+  newPodNeverReady?: boolean;
 }) {
   let phase: "dead" | "deleted" | "recreated" = "dead";
   let terminatingReads = opts.deletionTakesPolls ?? 0;
@@ -333,7 +334,14 @@ function deadClaimK8s(opts: {
     createClaim: createClaim as any,
     getSandbox: async (_ns: string, name: string) =>
       opts.sandboxGone && name === "sb-dead" ? null : { metadata: { name } },
-    getPod: async (_ns: string, name: string) => (name === "sb-new" ? readyPod : null),
+    getPod: async (_ns: string, name: string) =>
+      name === "sb-new"
+        ? opts.newPodNeverReady
+          ? ({
+              status: { phase: "Running", conditions: [{ type: "Ready", status: "False" }] },
+            } as PodLike)
+          : readyPod
+        : null,
   });
   return { k8s, deleteClaim, createClaim };
 }
@@ -461,6 +469,27 @@ it("gives up after one recreate: a recreated claim that dies again is rolled bac
   await expect(factory(createParams as any)).rejects.toThrow(/dead/);
   expect(createClaim).toHaveBeenCalledOnce(); // exactly one recreate attempt
   expect(deleteClaim).toHaveBeenCalledTimes(2); // recovery delete + rollback of the recreated claim
+});
+
+it("readyTimeoutSeconds bounds the TOTAL wait, including dead-claim recovery", async () => {
+  const cfgShort = resolveAgentSandboxPluginConfig({ readyTimeoutSeconds: 5 });
+  // Dead claim → heal succeeds, but the recreated claim's Pod never becomes Ready.
+  const { k8s } = deadClaimK8s({
+    labels: { [MANAGED_BY_LABEL]: MANAGED_BY_VALUE },
+    newPodNeverReady: true,
+  });
+  const clock = virtualClock();
+  const factory = createAgentSandboxBackendFactory({
+    pluginConfig: cfgShort,
+    k8s,
+    wrapperPath: "/p",
+    buildHandle: handleStub,
+    ...clock,
+  } as any);
+  await expect(factory(createParams as any)).rejects.toThrow(/timeout \(5s\)/);
+  // One shared budget across first wait + deletion wait + post-recreate wait —
+  // NOT readyTimeoutSeconds per phase.
+  expect(clock.now().getTime()).toBeLessThanOrEqual(5500);
 });
 
 it("surfaces quota errors without rollback (nothing was created)", async () => {

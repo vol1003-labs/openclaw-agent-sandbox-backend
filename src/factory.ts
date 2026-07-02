@@ -91,6 +91,10 @@ export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBack
       shutdownTime,
     });
 
+    // readyTimeoutSeconds bounds the TOTAL wait for a ready Pod: one deadline is
+    // shared by the initial wait, the dead-claim deletion wait, and the
+    // post-recreate wait — recovery does not extend the user's budget.
+    const readyDeadline = now().getTime() + cfg.readyTimeoutSeconds * 1000;
     let recreated = false;
     for (;;) {
       try {
@@ -98,7 +102,15 @@ export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBack
         // (falling back to the Sandbox name): under warm-pool adoption the controller's
         // Pod name can differ from the Sandbox name. See waitForBoundReadyPod /
         // resolvePodName (mirrors the controller's resolvePodName).
-        const podName = await waitForBoundReadyPod({ k8s, ns, claimName, cfg, now, sleep });
+        const podName = await waitForBoundReadyPod({
+          k8s,
+          ns,
+          claimName,
+          cfg,
+          deadline: readyDeadline,
+          now,
+          sleep,
+        });
         return buildHandle({
           pluginConfig: cfg,
           claimName,
@@ -121,7 +133,7 @@ export function createAgentSandboxBackendFactory(deps: FactoryDeps): SandboxBack
           // Self-heal (once): replace the dead claim we manage and wait again.
           recreated = true;
           await k8s.deleteClaim(ns, claimName);
-          await waitForClaimDeletion({ k8s, ns, claimName, cfg, now, sleep });
+          await waitForClaimDeletion({ k8s, ns, claimName, deadline: readyDeadline, now, sleep });
           ({ createdByUs } = await ensureClaim({
             k8s,
             ns,
@@ -203,17 +215,16 @@ async function waitForClaimDeletion(p: {
   k8s: SandboxK8sApi;
   ns: string;
   claimName: string;
-  cfg: AgentSandboxPluginConfig;
+  deadline: number;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
 }): Promise<void> {
-  const deadline = p.now().getTime() + p.cfg.readyTimeoutSeconds * 1000;
-  while (p.now().getTime() < deadline) {
+  while (p.now().getTime() < p.deadline) {
     if ((await p.k8s.getClaim(p.ns, p.claimName)) == null) return;
     await p.sleep(500);
   }
   throw new Error(
-    `agent-sandbox: dead claim ${p.claimName} was deleted but is still terminating after ${p.cfg.readyTimeoutSeconds}s`,
+    `agent-sandbox: dead claim ${p.claimName} was deleted but was still terminating when the ready timeout expired`,
   );
 }
 
@@ -222,10 +233,11 @@ async function waitForBoundReadyPod(p: {
   ns: string;
   claimName: string;
   cfg: AgentSandboxPluginConfig;
+  /** Absolute epoch-ms deadline — shared across recovery, see readyDeadline. */
+  deadline: number;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
 }): Promise<string> {
-  const deadline = p.now().getTime() + p.cfg.readyTimeoutSeconds * 1000;
   let podName: string | undefined;
   let consecutiveMisses = 0;
 
@@ -251,7 +263,7 @@ async function waitForBoundReadyPod(p: {
     return { claim, podName: name, brokenBinding };
   };
 
-  while (p.now().getTime() < deadline) {
+  while (p.now().getTime() < p.deadline) {
     if (podName === undefined) {
       const re = await resolveFromClaim();
       podName = re.podName;
