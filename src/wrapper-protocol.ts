@@ -1,3 +1,5 @@
+export const EXEC_ENV_VAR = "AGENT_SANDBOX_EXEC_ENV" as const;
+
 export type WrapperArgs = {
   ns: string;
   pod: string;
@@ -6,6 +8,35 @@ export type WrapperArgs = {
   workdir?: string;
   inPodCommand: string[];
 };
+
+/**
+ * Serialize the wrapper's CLI flags. `parseWrapperArgs` below is its inverse;
+ * the round-trip test in wrapper-protocol.test.ts pins that invariant.
+ */
+export function buildWrapperArgv(p: {
+  wrapperPath: string;
+  namespace: string;
+  pod: string;
+  container: string;
+  usePty: boolean;
+  workdir?: string;
+  inPodCommand: string[];
+}): string[] {
+  return [
+    process.execPath,
+    p.wrapperPath,
+    "--ns",
+    p.namespace,
+    "--pod",
+    p.pod,
+    "--container",
+    p.container,
+    p.usePty ? "--tty" : "--no-tty",
+    ...(p.workdir ? ["--workdir", p.workdir] : []),
+    "--",
+    ...p.inPodCommand,
+  ];
+}
 
 export function parseWrapperArgs(argv: string[]): WrapperArgs {
   const sep = argv.indexOf("--");

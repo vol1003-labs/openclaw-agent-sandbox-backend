@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildRunShellInPodCommand, createAgentSandboxBackend } from "./backend.js";
 import { resolveAgentSandboxPluginConfig } from "./config.js";
-import { EXEC_ENV_VAR } from "./exec-spec.js";
+import { EXEC_ENV_VAR } from "./wrapper-protocol.js";
 
 const cfg = resolveAgentSandboxPluginConfig(undefined);
 const args = {

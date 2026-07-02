@@ -1,9 +1,8 @@
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import * as k8s from "@kubernetes/client-node";
-import { EXEC_ENV_VAR } from "./exec-spec.js";
 import { composeInPodArgv } from "./inpod.js";
-import { parseWrapperArgs } from "./wrapper-args.js";
+import { EXEC_ENV_VAR, parseWrapperArgs } from "./wrapper-protocol.js";
 
 /** Minimal surface of the websocket returned by k8s.Exec.exec() that we listen on. */
 type ExecConn = { on(event: string, listener: (arg?: unknown) => void): void };

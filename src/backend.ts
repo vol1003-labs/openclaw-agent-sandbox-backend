@@ -7,9 +7,9 @@ import type {
 } from "openclaw/plugin-sdk/sandbox";
 import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
 import { BACKEND_ID } from "./constants.js";
-import { buildWrapperArgv, EXEC_ENV_VAR } from "./exec-spec.js";
 import type { BuildHandleArgs } from "./factory.js";
 import { createAgentSandboxFsBridge } from "./fs-bridge.js";
+import { buildWrapperArgv, EXEC_ENV_VAR } from "./wrapper-protocol.js";
 
 export function buildRunShellInPodCommand(p: { script: string; args?: string[] }): string[] {
   return ["/bin/sh", "-c", p.script, "agent-sandbox", ...(p.args ?? [])];
