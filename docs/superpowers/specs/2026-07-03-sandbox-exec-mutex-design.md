@@ -1,0 +1,116 @@
+# Per-sandbox exec mutex + sync window lock (issue #24)
+
+Date: 2026-07-03
+Issue: #24 — mirror: concurrent execs on the same sandbox race the workspace sync
+
+## Problem
+
+The mirror sync pipeline (`buildExecSpec` → exec → `finalizeExec`) has no
+per-sandbox serialization. OpenClaw core serializes runs per *session* only, so
+two sessions of the same agent (scope `agent` — one sandbox per agent) run
+concurrent execs against the same Pod and the same host workspace mirror.
+Interleaved sync phases then destroy each other's state:
+
+1. **Mid-exec wipe** — B's `syncToRemote` clears the Pod workspace while A's
+   exec is still running.
+2. **Lost exec output** — files A's exec created are cleared by B before A's
+   `syncFromRemote` downloads them.
+3. **Last-writeback-wins rollback** — `syncFromRemote` is a full host-side
+   replace; interleaved writebacks can roll the host workspace back to a stale
+   snapshot.
+
+fs-bridge file tools and the memory pipeline are host-first and not affected,
+except that a single-path push can race a concurrent clear window.
+
+## Decision
+
+Two-level locking, keyed per sandbox (option (c) from brainstorming):
+
+- **execMutex** — held for the whole exec span (`buildExecSpec` acquire →
+  `finalizeExec` release). Execs on one sandbox run strictly one at a time.
+- **syncWindow** — held only while `syncToRemote` / `syncFromRemote` actually
+  run. fs-bridge single-path pushes wait on this lock only, so file tools stay
+  responsive during a long exec and are blocked only during the short
+  clear/upload and download/replace windows.
+
+Lock ordering is fixed — execMutex is always acquired before syncWindow (the
+sync calls run inside the exec span) — so no deadlock is possible.
+
+### Keying
+
+Locks are keyed by `claimName` (derived from `createParams.scopeKey` via
+`buildClaimName`). The factory returns a **new handle per createSandbox call**
+without dedup, so an instance-field mutex would not serialize across handles.
+Locks live in a module-level `Map<string, …>` in a new `src/sandbox-locks.ts`.
+OpenClaw core runs the plugin in a single gateway process, so a process-level
+map covers all sessions of an agent. Scope: one lock per sandbox (per
+claim/Pod), not per session, not global — different agents stay parallel.
+
+### Lock primitive
+
+Promise-FIFO chain, same style as core's command queue:
+
+```ts
+acquire(key): Promise<() => void>  // resolves when the lock is yours;
+                                   // call the returned release exactly once
+```
+
+Release is idempotent (double-release is a no-op). Map entries are removed
+when the chain drains, so the map does not grow unboundedly across sandboxes.
+
+## Changes
+
+### `src/sandbox-locks.ts` (new)
+
+Exports two keyed lock instances, `execLock` and `syncLock`, each backed by
+its own map. Plus a test hook to reset state between tests.
+
+### `src/backend.ts`
+
+- `buildExecSpec`: acquire `execLock(claimName)` first. If `syncToRemote` (or
+  anything else before returning the spec) throws, release before re-throwing.
+  On success, keep the release function in a per-handle FIFO queue.
+- `finalizeExec`: existing `syncFromRemote` try/catch unchanged; in `finally`,
+  dequeue and call the matching release. The execMutex itself guarantees at
+  most one in-flight exec per sandbox, but the FIFO keeps acquire/release
+  pairing robust even if core ever overlaps calls on one handle.
+- `syncToRemote` / `syncFromRemote` call sites wrap the actual sync in
+  `syncLock(claimName)` acquire/release (inside the already-held execMutex).
+
+Core-contract note (verified against the installed dist): `finalizeExec` is
+invoked on both completed and failed paths (streaming `fail()`/success, managed
+`finalizeProcess`). If core dies mid-exec the lock leaks, but in that case the
+whole gateway process is gone anyway — no timeout-based release, because a
+timed-out release would reintroduce exactly the corruption this lock prevents.
+
+### `src/fs-bridge.ts`
+
+The host→Pod single-path push acquires `syncLock(claimName)` around the
+transfer. Reads and host-side operations stay lock-free.
+
+## Testing
+
+`src/sandbox-locks.test.ts` (new) plus extensions to `backend.test.ts` /
+`fs-bridge.test.ts`:
+
+1. Two execs on the same claimName serialize — B's `syncToRemote` starts only
+   after A's `finalizeExec` completes.
+2. Execs on different claimNames run in parallel.
+3. `syncToRemote` throw releases the lock; the next exec proceeds.
+4. A push during a sync window waits; a push during the exec body (between
+   syncs) does not.
+5. Writeback failure in `finalizeExec` (existing catch path) still releases
+   the lock.
+6. Double-release is a no-op; map entry is removed once drained.
+
+## Non-goals
+
+- No change to core's session-level queue or cross-agent concurrency.
+- No timeout/steal on the lock.
+- No serialization of read-only fs-bridge operations or the memory pipeline.
+
+## Trade-off
+
+Execs of the same agent serialize: a long-running exec delays a delegated
+child's exec. Accepted per issue #24 — file tools and memory search stay
+outside the exec mutex, so conversations remain responsive.
