@@ -285,23 +285,38 @@ describe("sync window lock (issue #24)", () => {
   const tick = () => new Promise<void>((r) => setImmediate(r));
 
   it("a push (runShellCommand) waits out an in-flight sync window", async () => {
+    // FIFO-ordering proof: with the lock wrap, runShellCommand is enqueued
+    // behind the held window; a subsequent reacquire probe is enqueued after
+    // the push. Releasing the window lets them drain in FIFO order:
+    //   push → reacquire.
+    // Without the wrap the push never enters the queue, so reacquire resolves
+    // in a microtask right after release() while the push still needs a full
+    // process spawn — the order would be reacquire → push, failing the test.
     const release = await syncLock.acquire("agent-sandbox-coding-deadbeef");
     const h = createAgentSandboxBackend(baseArgs(), noopSync);
-    // wrapperPath does not exist, so node exits non-zero — allowFailure keeps
-    // the promise resolving; what we assert is that it cannot settle while
-    // the sync window is held.
-    const p = h.runShellCommand({ script: "true", allowFailure: true });
-    let settled = false;
-    void p.finally(() => {
-      settled = true;
+    const events: string[] = [];
+
+    const push = h.runShellCommand({ script: "true", allowFailure: true }).then(() => {
+      events.push("push");
     });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(settled).toBe(false);
+    // Yield one microtask turn so the push's acquire() call has registered in
+    // the FIFO chain before we enqueue the probe.
+    await new Promise<void>((r) => setImmediate(r));
+    const reacquire = syncLock.acquire("agent-sandbox-coding-deadbeef").then((r) => {
+      events.push("reacquire");
+      r();
+    });
+
     release();
-    await expect(p).resolves.toBeDefined();
+    await Promise.all([push, reacquire]);
+    expect(events).toEqual(["push", "reacquire"]);
   });
 
   it("a sync holds the window: a push cannot start mid-sync", async () => {
+    // FIFO-ordering proof: syncToRemote holds the window until releaseSyncGate.
+    // The push is enqueued behind it, then the reacquire probe behind the push.
+    // Releasing the gate drains them in FIFO order: push → reacquire.
+    // Without the wrap the push is never in the queue and reacquire wins.
     let releaseSyncGate!: () => void;
     const gate = new Promise<void>((r) => {
       releaseSyncGate = r;
@@ -314,21 +329,39 @@ describe("sync window lock (issue #24)", () => {
     };
     const h = createAgentSandboxBackend(baseArgs(), gatedSync);
     const specP = h.buildExecSpec({ command: "x", env: {}, usePty: false });
-    await tick();
-    const push = h.runShellCommand({ script: "true", allowFailure: true });
-    let pushSettled = false;
-    void push.finally(() => {
-      pushSettled = true;
+    await tick(); // let buildExecSpec enter syncToRemote and hold the window
+
+    const events: string[] = [];
+    const push = h.runShellCommand({ script: "true", allowFailure: true }).then(() => {
+      events.push("push");
     });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(pushSettled).toBe(false); // blocked by the open sync window
+    await new Promise<void>((r) => setImmediate(r)); // push acquire registered
+    const reacquire = syncLock.acquire("agent-sandbox-coding-deadbeef").then((r) => {
+      events.push("reacquire");
+      r();
+    });
+
     releaseSyncGate();
     await specP;
-    await expect(push).resolves.toBeDefined();
+    await Promise.all([push, reacquire]);
+    expect(events).toEqual(["push", "reacquire"]);
     await h.finalizeExec?.({ status: "completed", exitCode: 0, timedOut: false, token: {} });
   });
 
   it("fs-bridge run goes through the sync window lock", async () => {
+    // FIFO-ordering proof: mkdirp calls run() (= runShellCommandLocked) which
+    // acquires syncLock. We spy on syncLock.acquire to:
+    //   (a) signal when push's acquire has registered — mkdirp has an async lstat
+    //       preamble before calling deps.run(), so a plain setImmediate fires in
+    //       the check phase before the lstat I/O callback processes in the poll
+    //       phase, making setImmediate unreliable for registering the probe;
+    //   (b) wrap push's release fn to emit "push" synchronously before calling
+    //       the real release — this fires before reacquire's microtask chain,
+    //       giving correct event ordering even when mkdirp rejects (rejection
+    //       propagation adds extra microtask hops beyond the lock release).
+    // Without the wrap: push never calls syncLock.acquire; acquireSeenP never
+    // resolves; the 200 ms race catches it and the expect(pushUsedLock) assertion
+    // fails fast and deterministically.
     const release = await syncLock.acquire("agent-sandbox-coding-deadbeef");
     const h = createAgentSandboxBackend(baseArgs(), noopSync);
     const bridge = h.createFsBridge?.({
@@ -341,17 +374,48 @@ describe("sync window lock (issue #24)", () => {
         docker: {},
       },
     } as any);
-    // mkdirp pushes to the Pod before touching the host — it must wait.
-    const p = bridge?.mkdirp({ filePath: "newdir" });
-    let settled = false;
-    void p?.finally(() => {
-      settled = true;
+
+    const events: string[] = [];
+    const origAcquire = syncLock.acquire.bind(syncLock);
+    let resolveAcquireSeen!: () => void;
+    const acquireSeenP = new Promise<void>((r) => {
+      resolveAcquireSeen = r;
     });
-    await new Promise((r) => setTimeout(r, 30));
-    expect(settled).toBe(false);
+    let intercepted = false;
+    vi.spyOn(syncLock, "acquire").mockImplementation((key) => {
+      const p = origAcquire(key); // tails.set runs synchronously — push is registered
+      if (!intercepted) {
+        intercepted = true;
+        resolveAcquireSeen(); // unblock: push is in the FIFO queue
+        // wrap the release fn: emit "push" synchronously before resolving C,
+        // so "push" is recorded before reacquire's microtask chain can fire.
+        return p.then((releaseFn) => () => {
+          events.push("push");
+          releaseFn();
+        });
+      }
+      return p;
+    });
+
+    // mkdirp: safety (lstat) → deps.run() → syncLock.acquire [spy fires, then blocks]
+    const pushP = bridge?.mkdirp({ filePath: "newdir" }).catch(() => {}) ?? Promise.resolve();
+
+    // Wait for push's acquire to register, or fail fast if push bypassed the lock
+    const pushUsedLock = await Promise.race([
+      acquireSeenP.then(() => true as const),
+      new Promise<false>((r) => setTimeout(() => r(false), 200)),
+    ]);
+    expect(pushUsedLock).toBe(true); // fast-fail: push must go through syncLock
+
+    vi.restoreAllMocks(); // reacquire goes through the original acquire
+
+    const reacquire = syncLock.acquire("agent-sandbox-coding-deadbeef").then((r) => {
+      events.push("reacquire");
+      r();
+    });
+
     release();
-    // The push itself fails (fake wrapperPath ⇒ non-zero exit without
-    // allowFailure) — rejection is fine; the assertion is the wait.
-    await p?.catch(() => {});
+    await Promise.all([pushP, reacquire]);
+    expect(events).toEqual(["push", "reacquire"]);
   });
 });
