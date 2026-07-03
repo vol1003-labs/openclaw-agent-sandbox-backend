@@ -50,8 +50,35 @@ describe("resolveMirrorTarget", () => {
       }).hostPath,
     ).toBe(path.join("/host/ws", "sub/b.txt"));
   });
+  it("accepts host-view absolute paths within a mount (the gateway resolves fs tool paths against the host workspace)", () => {
+    const t = resolveMirrorTarget({
+      mounts,
+      filePath: "/host/ws/dod3-probe.txt",
+      containerWorkdir: "/workspace",
+    });
+    expect(t.hostPath).toBe(path.join("/host/ws", "dod3-probe.txt"));
+    expect(t.containerPath).toBe("/workspace/dod3-probe.txt");
+    expect(t.relativePath).toBe("dod3-probe.txt");
+    const agent = resolveMirrorTarget({
+      mounts,
+      filePath: "/host/agent/MEMORY.md",
+      containerWorkdir: "/workspace",
+    });
+    expect(agent.containerPath).toBe("/agent-workspace/MEMORY.md");
+  });
+  it("maps a host-view mount root itself", () => {
+    const t = resolveMirrorTarget({ mounts, filePath: "/host/ws", containerWorkdir: "/workspace" });
+    expect(t.containerPath).toBe("/workspace");
+    expect(t.relativePath).toBe("");
+  });
   it("throws on escapes", () => {
-    for (const filePath of ["/etc/passwd", "../../x", "/workspace/../etc"]) {
+    for (const filePath of [
+      "/etc/passwd",
+      "../../x",
+      "/workspace/../etc",
+      "/host/ws/../secrets",
+      "/host/other",
+    ]) {
       expect(() =>
         resolveMirrorTarget({ mounts, filePath, containerWorkdir: "/workspace" }),
       ).toThrow(/escapes/);

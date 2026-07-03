@@ -34,7 +34,12 @@ export function buildMirrorMounts(p: {
   return mounts;
 }
 
-/** Resolve a bridge filePath (container view) to a host path within a mount. */
+/**
+ * Resolve a bridge filePath to a host path within a mount. Both views are
+ * accepted: container-view paths (/workspace/...) and host-view paths — the
+ * gateway resolves fs tool paths against the HOST workspace dir before they
+ * reach the bridge, so an absolute path under a mount's hostRoot must map too.
+ */
 export function resolveMirrorTarget(p: {
   mounts: MirrorMount[];
   filePath: string;
@@ -46,15 +51,29 @@ export function resolveMirrorTarget(p: {
       ? p.filePath
       : path.posix.join(p.cwd ?? p.containerWorkdir, p.filePath),
   );
-  const byLongestRoot = [...p.mounts].sort(
-    (a, b) => b.containerRoot.length - a.containerRoot.length,
-  );
-  for (const mount of byLongestRoot) {
-    const rel = path.posix.relative(mount.containerRoot, abs);
-    if (rel === "" || (!rel.startsWith("..") && !path.posix.isAbsolute(rel))) {
+  const within = (root: string): string | null => {
+    const rel = path.posix.relative(root, abs);
+    return rel === "" || (!rel.startsWith("..") && !path.posix.isAbsolute(rel)) ? rel : null;
+  };
+  const byLongestRoot = (key: (m: MirrorMount) => string) =>
+    [...p.mounts].sort((a, b) => key(b).length - key(a).length);
+  for (const mount of byLongestRoot((m) => m.containerRoot)) {
+    const rel = within(mount.containerRoot);
+    if (rel !== null) {
       return {
         hostPath: path.join(mount.hostRoot, rel),
         containerPath: abs,
+        relativePath: rel,
+        mount,
+      };
+    }
+  }
+  for (const mount of byLongestRoot((m) => m.hostRoot)) {
+    const rel = within(mount.hostRoot);
+    if (rel !== null) {
+      return {
+        hostPath: path.join(mount.hostRoot, rel),
+        containerPath: path.posix.join(mount.containerRoot, rel),
         relativePath: rel,
         mount,
       };
