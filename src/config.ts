@@ -8,6 +8,8 @@ export type AgentSandboxPluginConfig = {
   readyTimeoutSeconds: number;
   syncExcludeDirs: string[];
   maxSyncBytes: number;
+  /** Waiting execs force-release a leaked per-sandbox exec lock after this long. */
+  execLockStealSeconds: number;
 };
 
 const DEFAULTS: AgentSandboxPluginConfig = {
@@ -20,10 +22,16 @@ const DEFAULTS: AgentSandboxPluginConfig = {
   readyTimeoutSeconds: 120,
   syncExcludeDirs: [],
   maxSyncBytes: 536870912,
+  execLockStealSeconds: 900,
 };
 
 const STRING_KEYS = ["namespace", "warmPool", "container", "workdir", "agentWorkdir"] as const;
-const POSITIVE_INT_KEYS = ["shutdownAfterSeconds", "readyTimeoutSeconds", "maxSyncBytes"] as const;
+const POSITIVE_INT_KEYS = [
+  "shutdownAfterSeconds",
+  "readyTimeoutSeconds",
+  "maxSyncBytes",
+  "execLockStealSeconds",
+] as const;
 const KNOWN_KEYS: ReadonlySet<string> = new Set<string>([
   ...STRING_KEYS,
   ...POSITIVE_INT_KEYS,

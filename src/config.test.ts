@@ -13,7 +13,17 @@ describe("resolveAgentSandboxPluginConfig", () => {
       readyTimeoutSeconds: 120,
       syncExcludeDirs: [],
       maxSyncBytes: 536870912,
+      execLockStealSeconds: 900,
     });
+  });
+
+  it("accepts execLockStealSeconds overrides and rejects non-positive values", () => {
+    expect(
+      resolveAgentSandboxPluginConfig({ execLockStealSeconds: 1800 }).execLockStealSeconds,
+    ).toBe(1800);
+    expect(() => resolveAgentSandboxPluginConfig({ execLockStealSeconds: 0 })).toThrow(
+      /execLockStealSeconds/,
+    );
   });
 
   it("overrides only provided fields", () => {
