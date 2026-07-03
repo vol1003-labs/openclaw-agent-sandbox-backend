@@ -78,10 +78,18 @@ its own map. Plus a test hook to reset state between tests.
   `syncLock(claimName)` acquire/release (inside the already-held execMutex).
 
 Core-contract note (verified against the installed dist): `finalizeExec` is
-invoked on both completed and failed paths (streaming `fail()`/success, managed
-`finalizeProcess`). If core dies mid-exec the lock leaks, but in that case the
-whole gateway process is gone anyway — no timeout-based release, because a
-timed-out release would reintroduce exactly the corruption this lock prevents.
+invoked on both completed and failed paths in the managed-process and
+streaming-HTTP runtimes (`run-attempt`: abort/spawn-error → `finalizeProcess`;
+streaming `fail()`/success). **Known gap:** the bash-tools exec runtime
+(`bash-tools.exec-runtime`) skips `finalizeExec` on two paths — a
+`supervisor.spawn` throw after a successful `buildExecSpec`, and a
+`managedRun.wait()` rejection. On those paths the exec lock leaks while the
+gateway keeps running, and every later exec on that sandbox hangs (no
+timeout-based release by design — a timed-out release would reintroduce
+exactly the corruption this lock prevents). This is a core bug to fix
+upstream (finalize-on-spawn-failure); tracked as a follow-up. The exposure is
+rare (transient spawn failure, e.g. EMFILE) and recoverable by restarting the
+gateway.
 
 ### fs-bridge pushes (wired in `src/backend.ts`)
 
