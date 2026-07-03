@@ -8,42 +8,105 @@
  *
  * Lock order is fixed — execLock is always acquired before syncLock (sync
  * calls run inside the exec span) — so no deadlock is possible.
+ *
+ * Steal semantics: core can leak a held exec lock (bash-tools runtime skips
+ * finalizeExec on spawn-throw/wait-rejection — see the design spec's
+ * core-contract note). A waiter passing `stealAfterMs` force-releases the
+ * current holder after waiting that long, keeping FIFO order; the stale
+ * holder's own release becomes a no-op. An update race beats a permanent
+ * hang (2026-07-03 decision).
  */
+
+export type AcquireOpts = {
+  /** Force-release the current holder after waiting this long (re-armed per blocker). */
+  stealAfterMs?: number;
+  /** Called just before each forced release. */
+  onSteal?: () => void;
+};
 
 export type KeyedLock = {
   /** Resolves when the lock is held. Call the returned release exactly once (idempotent). */
-  acquire(key: string): Promise<() => void>;
+  acquire(key: string, opts?: AcquireOpts): Promise<() => void>;
   /** Number of keys with a live chain (tests only). */
   size(): number;
-  /** Drop all chains (tests only). */
+  /** Drop all chains (tests only; abandons in-flight holders without rejecting waiters). */
   clear(): void;
 };
 
+type Segment = {
+  /** Resolves when this segment releases (normally or via steal). */
+  done: Promise<void>;
+  release: () => void;
+};
+
 export function createKeyedLock(): KeyedLock {
-  const tails = new Map<string, Promise<void>>();
+  // Per key: FIFO of unreleased segments. segs[0] is the current holder
+  // (its predecessor's done has resolved); the rest are waiters in order.
+  const chains = new Map<string, Segment[]>();
+
+  const makeSegment = (key: string): Segment => {
+    let resolve!: () => void;
+    const done = new Promise<void>((r) => {
+      resolve = r;
+    });
+    let released = false;
+    const seg: Segment = {
+      done,
+      release: () => {
+        if (released) return;
+        released = true;
+        const segs = chains.get(key);
+        if (segs) {
+          const i = segs.indexOf(seg);
+          if (i >= 0) segs.splice(i, 1);
+          if (segs.length === 0) chains.delete(key);
+        }
+        resolve();
+      },
+    };
+    return seg;
+  };
+
   return {
-    async acquire(key) {
-      const prev = tails.get(key) ?? Promise.resolve();
-      let release!: () => void;
-      const current = new Promise<void>((resolve) => {
-        let released = false;
-        release = () => {
-          if (released) return;
-          released = true;
-          resolve();
-        };
-      });
-      const tail = prev.then(() => current);
-      tails.set(key, tail);
-      // Drop the entry once the chain drains so the map stays bounded.
-      void tail.then(() => {
-        if (tails.get(key) === tail) tails.delete(key);
-      });
-      await prev;
-      return release;
+    async acquire(key, opts) {
+      let segs = chains.get(key);
+      if (segs === undefined) {
+        segs = [];
+        chains.set(key, segs);
+      }
+      const prev = segs.length > 0 ? (segs[segs.length - 1] as Segment) : undefined;
+      const seg = makeSegment(key);
+      segs.push(seg);
+      if (prev === undefined) return seg.release; // uncontended: holder immediately
+
+      if (opts?.stealAfterMs === undefined) {
+        await prev.done;
+        return seg.release;
+      }
+
+      // Steal loop: wait for the segment directly ahead; every stealAfterMs
+      // without progress, force-release the current holder (segs[0]) and
+      // re-arm. FIFO order is preserved — the freed slot goes to the oldest
+      // waiter, not necessarily to us.
+      while (true) {
+        let timer: NodeJS.Timeout | undefined;
+        const timedOut = await Promise.race([
+          prev.done.then(() => false),
+          new Promise<boolean>((r) => {
+            timer = setTimeout(() => r(true), opts.stealAfterMs);
+            timer.unref?.();
+          }),
+        ]);
+        if (timer !== undefined) clearTimeout(timer);
+        if (!timedOut) return seg.release;
+        const head = segs[0];
+        if (head === undefined || head === seg) return seg.release; // drained/cleared under us
+        opts.onSteal?.();
+        head.release(); // idempotent; the stale holder's own release becomes a no-op
+      }
     },
-    size: () => tails.size,
-    clear: () => tails.clear(),
+    size: () => chains.size,
+    clear: () => chains.clear(),
   };
 }
 

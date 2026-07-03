@@ -58,6 +58,11 @@ acquire(key): Promise<() => void>  // resolves when the lock is yours;
 Release is idempotent (double-release is a no-op). Map entries are removed
 when the chain drains, so the map does not grow unboundedly across sandboxes.
 
+`acquire` optionally takes `{ stealAfterMs, onSteal }`: a waiter that has
+waited `stealAfterMs` force-releases the current holder (idempotent — the
+stale holder's own later release becomes a no-op) and keeps waiting FIFO;
+the timer re-arms per blocker. See "Steal semantics" below.
+
 ## Changes
 
 ### `src/sandbox-locks.ts` (new)
@@ -84,12 +89,32 @@ streaming `fail()`/success). **Known gap:** the bash-tools exec runtime
 (`bash-tools.exec-runtime`) skips `finalizeExec` on two paths — a
 `supervisor.spawn` throw after a successful `buildExecSpec`, and a
 `managedRun.wait()` rejection. On those paths the exec lock leaks while the
-gateway keeps running, and every later exec on that sandbox hangs (no
-timeout-based release by design — a timed-out release would reintroduce
-exactly the corruption this lock prevents). This is a core bug to fix
-upstream (finalize-on-spawn-failure); tracked as a follow-up. The exposure is
-rare (transient spawn failure, e.g. EMFILE) and recoverable by restarting the
-gateway.
+gateway keeps running. This is a core bug to fix upstream
+(finalize-on-spawn-failure); tracked as a follow-up. The exposure is rare
+(transient spawn failure, e.g. EMFILE). Because a permanent hang is judged
+worse than an update race, the exec lock uses waiter-side steal semantics as
+a backstop — see below.
+
+### Steal semantics (`execLockStealSeconds`)
+
+A leaked exec lock must not require a gateway restart: a waiting
+`buildExecSpec` that has been blocked for `execLockStealSeconds` (config key,
+default 900 = 15 minutes) force-releases the current holder, writes a loud
+warning to stderr, and keeps waiting FIFO (the timer re-arms per blocker).
+Consequences, accepted by design (2026-07-03 decision — an update race beats
+a permanent hang):
+
+- If the holder was genuinely leaked (the core gap above), this self-heals —
+  nothing was running, so there is no race at all.
+- If the holder is a legitimate exec still running past the threshold AND
+  another session is waiting, the steal reintroduces the issue-#24 race for
+  that pair only. The default is high enough that ordinary execs finish well
+  inside it; operators can raise it for long-build workloads.
+
+The stale holder's release becomes a no-op (idempotent), so a late
+`finalizeExec` from the stolen exec cannot release the stealer's hold. The
+sync-window lock takes no steal option: `withKeyedLock` releases in `finally`
+on every path, so it cannot leak.
 
 ### fs-bridge pushes (wired in `src/backend.ts`)
 
@@ -118,7 +143,8 @@ self-deadlock if wrapped). Reads and host-side operations stay lock-free.
 ## Non-goals
 
 - No change to core's session-level queue or cross-agent concurrency.
-- No timeout/steal on the lock.
+- No steal on the sync-window lock (it cannot leak; only the exec lock has
+  the `execLockStealSeconds` backstop).
 - No serialization of read-only fs-bridge operations or the memory pipeline.
 
 ## Trade-off

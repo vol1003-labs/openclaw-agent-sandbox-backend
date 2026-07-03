@@ -12,6 +12,7 @@ const CFG: AgentSandboxPluginConfig = {
   readyTimeoutSeconds: 120,
   syncExcludeDirs: ["node_modules"],
   maxSyncBytes: 1000,
+  execLockStealSeconds: 900,
 };
 
 function makeDeps(over: {

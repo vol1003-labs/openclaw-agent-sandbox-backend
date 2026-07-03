@@ -98,6 +98,66 @@ describe("withKeyedLock", () => {
   });
 });
 
+describe("steal (stealAfterMs)", () => {
+  it("force-releases a leaked holder after the timeout and grants the waiter", async () => {
+    const lock = createKeyedLock();
+    const events: string[] = [];
+    await lock.acquire("k"); // leaked: never released
+    const r = await lock.acquire("k", { stealAfterMs: 20, onSteal: () => events.push("steal") });
+    expect(events).toEqual(["steal"]);
+    r();
+    await tick();
+    expect(lock.size()).toBe(0); // stale segment did not linger
+  });
+
+  it("does not steal when the holder releases in time", async () => {
+    const lock = createKeyedLock();
+    let stole = false;
+    const r1 = await lock.acquire("k");
+    const p = lock.acquire("k", {
+      stealAfterMs: 1000,
+      onSteal: () => {
+        stole = true;
+      },
+    });
+    r1();
+    const r2 = await p;
+    expect(stole).toBe(false);
+    r2();
+  });
+
+  it("stolen holder's own release becomes a no-op", async () => {
+    const lock = createKeyedLock();
+    const r1 = await lock.acquire("k");
+    const r2 = await lock.acquire("k", { stealAfterMs: 20 }); // steals from r1
+    let third = false;
+    const p3 = lock.acquire("k").then((r) => {
+      third = true;
+      return r;
+    });
+    r1(); // stale — must not unblock p3
+    await tick();
+    expect(third).toBe(false); // still held by the stealer
+    r2();
+    (await p3)();
+  });
+
+  it("re-arms per blocker: steals successive leaked holders", async () => {
+    const lock = createKeyedLock();
+    let steals = 0;
+    await lock.acquire("k"); // leak 1
+    void lock.acquire("k"); // becomes holder after the first steal, then leaks too
+    const r = await lock.acquire("k", {
+      stealAfterMs: 20,
+      onSteal: () => {
+        steals++;
+      },
+    });
+    expect(steals).toBe(2);
+    r();
+  });
+});
+
 describe("singletons", () => {
   it("exports distinct execLock and syncLock instances", async () => {
     const r = await execLock.acquire("same-key");

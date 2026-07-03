@@ -279,6 +279,47 @@ describe("per-sandbox exec mutex (issue #24)", () => {
     await a.finalizeExec?.(finalizeParams); // must not throw
     expect(events).toEqual(["A:from"]);
   });
+
+  it("steals a leaked exec lock after execLockStealSeconds, warning on stderr", async () => {
+    const events: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const args = baseArgs();
+      args.pluginConfig = { ...cfg, execLockStealSeconds: 0.025 }; // 25ms for the test
+      const leaky = createAgentSandboxBackend(args, eventSync("A", events));
+      await leaky.buildExecSpec(execParams); // holds the lock; finalizeExec never comes
+      const b = createAgentSandboxBackend(args, eventSync("B", events));
+      await b.buildExecSpec(execParams); // must proceed via steal, not hang
+      expect(events).toEqual(["A:to", "B:to"]);
+      expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining("stealing"));
+      await b.finalizeExec?.(finalizeParams);
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it("a late release from the stolen exec cannot free the stealer's hold", async () => {
+    const events: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const args = baseArgs();
+      args.pluginConfig = { ...cfg, execLockStealSeconds: 0.025 };
+      const leaky = createAgentSandboxBackend(args, eventSync("A", events));
+      await leaky.buildExecSpec(execParams);
+      const b = createAgentSandboxBackend(args, eventSync("B", events));
+      await b.buildExecSpec(execParams); // stole from leaky
+      await leaky.finalizeExec?.(finalizeParams); // late finalize: stale release, no-op
+      const c = createAgentSandboxBackend(args, eventSync("C", events));
+      const cSpec = c.buildExecSpec(execParams);
+      await tick();
+      expect(events).toEqual(["A:to", "B:to", "A:from"]); // C still blocked by B
+      await b.finalizeExec?.(finalizeParams);
+      await cSpec;
+      await c.finalizeExec?.(finalizeParams);
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
 });
 
 describe("sync window lock (issue #24)", () => {

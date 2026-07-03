@@ -86,8 +86,21 @@ export function createAgentSandboxBackend(
   // serializes per session only, so concurrent sessions of the same agent
   // would otherwise interleave sync phases destructively. Acquired in
   // buildExecSpec, released in finalizeExec (core calls it on both completed
-  // and failed paths). FIFO pairing; the mutex itself keeps it length ≤ 1.
+  // and failed paths — except the bash-tools runtime's spawn-throw and
+  // wait-rejection gaps, which leak the hold; the steal below is the
+  // backstop). FIFO pairing; the mutex itself keeps it length ≤ 1.
   const pendingExecReleases: Array<() => void> = [];
+
+  const execAcquireOpts = {
+    stealAfterMs: cfg.execLockStealSeconds * 1000,
+    onSteal: () => {
+      process.stderr.write(
+        `agent-sandbox: exec lock for ${claimName} still held after ` +
+          `${cfg.execLockStealSeconds}s — stealing it (presumed leaked finalizeExec; ` +
+          `if that exec is in fact still running, it may now race the workspace sync)\n`,
+      );
+    },
+  };
 
   return {
     id: BACKEND_ID,
@@ -99,7 +112,7 @@ export function createAgentSandboxBackend(
     configLabelKind: "WarmPool",
 
     async buildExecSpec({ command, workdir, env, usePty }): Promise<SandboxBackendExecSpec> {
-      const release = await execLock.acquire(claimName);
+      const release = await execLock.acquire(claimName, execAcquireOpts);
       // Host stays canonical: the Pod copy is rebuilt before every exec, so a
       // failed sync must fail the exec rather than run against stale state.
       try {
