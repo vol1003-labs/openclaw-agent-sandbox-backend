@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildRunShellInPodCommand, createAgentSandboxBackend } from "./backend.js";
 import { resolveAgentSandboxPluginConfig } from "./config.js";
-import { resetSandboxLocksForTests } from "./sandbox-locks.js";
+import { resetSandboxLocksForTests, syncLock } from "./sandbox-locks.js";
 import { EXEC_ENV_VAR } from "./wrapper-protocol.js";
 
 const cfg = resolveAgentSandboxPluginConfig(undefined);
@@ -278,5 +278,80 @@ describe("per-sandbox exec mutex (issue #24)", () => {
     const a = createAgentSandboxBackend(baseArgs(), eventSync("A", events));
     await a.finalizeExec?.(finalizeParams); // must not throw
     expect(events).toEqual(["A:from"]);
+  });
+});
+
+describe("sync window lock (issue #24)", () => {
+  const tick = () => new Promise<void>((r) => setImmediate(r));
+
+  it("a push (runShellCommand) waits out an in-flight sync window", async () => {
+    const release = await syncLock.acquire("agent-sandbox-coding-deadbeef");
+    const h = createAgentSandboxBackend(baseArgs(), noopSync);
+    // wrapperPath does not exist, so node exits non-zero — allowFailure keeps
+    // the promise resolving; what we assert is that it cannot settle while
+    // the sync window is held.
+    const p = h.runShellCommand({ script: "true", allowFailure: true });
+    let settled = false;
+    void p.finally(() => {
+      settled = true;
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(settled).toBe(false);
+    release();
+    await expect(p).resolves.toBeDefined();
+  });
+
+  it("a sync holds the window: a push cannot start mid-sync", async () => {
+    let releaseSyncGate!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseSyncGate = r;
+    });
+    const gatedSync = {
+      syncToRemote: async () => {
+        await gate; // sync window stays open until we say so
+      },
+      syncFromRemote: async () => {},
+    };
+    const h = createAgentSandboxBackend(baseArgs(), gatedSync);
+    const specP = h.buildExecSpec({ command: "x", env: {}, usePty: false });
+    await tick();
+    const push = h.runShellCommand({ script: "true", allowFailure: true });
+    let pushSettled = false;
+    void push.finally(() => {
+      pushSettled = true;
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(pushSettled).toBe(false); // blocked by the open sync window
+    releaseSyncGate();
+    await specP;
+    await expect(push).resolves.toBeDefined();
+    await h.finalizeExec?.({ status: "completed", exitCode: 0, timedOut: false, token: {} });
+  });
+
+  it("fs-bridge run goes through the sync window lock", async () => {
+    const release = await syncLock.acquire("agent-sandbox-coding-deadbeef");
+    const h = createAgentSandboxBackend(baseArgs(), noopSync);
+    const bridge = h.createFsBridge?.({
+      sandbox: {
+        workspaceDir: "/host/ws",
+        agentWorkspaceDir: "/host/agent",
+        workspaceAccess: "rw",
+        containerName: "runner",
+        containerWorkdir: "/workspace",
+        docker: {},
+      },
+    } as any);
+    // mkdirp pushes to the Pod before touching the host — it must wait.
+    const p = bridge?.mkdirp({ filePath: "newdir" });
+    let settled = false;
+    void p?.finally(() => {
+      settled = true;
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(settled).toBe(false);
+    release();
+    // The push itself fails (fake wrapperPath ⇒ non-zero exit without
+    // allowFailure) — rejection is fine; the assertion is the wait.
+    await p?.catch(() => {});
   });
 });

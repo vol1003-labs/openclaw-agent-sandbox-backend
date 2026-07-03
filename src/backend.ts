@@ -9,7 +9,7 @@ import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
 import { BACKEND_ID } from "./constants.js";
 import type { BuildHandleArgs } from "./factory.js";
 import { createMirrorFsBridge, type RunInPod } from "./fs-bridge.js";
-import { execLock } from "./sandbox-locks.js";
+import { execLock, syncLock, withKeyedLock } from "./sandbox-locks.js";
 import { createWorkspaceSync } from "./sync.js";
 import { buildWrapperArgv, EXEC_ENV_VAR } from "./wrapper-protocol.js";
 
@@ -68,6 +68,20 @@ export function createAgentSandboxBackend(
       wrapperEnv: buildWrapperEnv({}),
     });
 
+  // Sync window (issue #24): the clear/upload and download/replace phases and
+  // single-path pushes never interleave on one sandbox. Pushes wait out a
+  // sync window but NOT the exec body, so file tools stay responsive during
+  // long execs. Always taken inside the exec mutex — fixed order, no deadlock.
+  const syncToRemote = withKeyedLock(syncLock, claimName, (signal?: AbortSignal) =>
+    sync.syncToRemote(signal),
+  );
+  const syncFromRemote = withKeyedLock(syncLock, claimName, (signal?: AbortSignal) =>
+    sync.syncFromRemote(signal),
+  );
+  // createWorkspaceSync keeps the raw runShellCommand: its clear/du commands
+  // run inside the already-held window and would self-deadlock if wrapped.
+  const runShellCommandLocked = withKeyedLock(syncLock, claimName, runShellCommand);
+
   // Issue #24: execs on one sandbox run strictly one at a time — core's queue
   // serializes per session only, so concurrent sessions of the same agent
   // would otherwise interleave sync phases destructively. Acquired in
@@ -89,7 +103,7 @@ export function createAgentSandboxBackend(
       // Host stays canonical: the Pod copy is rebuilt before every exec, so a
       // failed sync must fail the exec rather than run against stale state.
       try {
-        await sync.syncToRemote();
+        await syncToRemote();
       } catch (err) {
         release();
         throw err;
@@ -108,7 +122,7 @@ export function createAgentSandboxBackend(
       // rw-gated internally; runs even on failed execs — partial artifacts
       // beat silent loss.
       try {
-        await sync.syncFromRemote();
+        await syncFromRemote();
       } catch (err) {
         // Design §6: a failed writeback must not flip a successful exec to
         // failed — surface it loudly and keep the exec status truthful.
@@ -120,10 +134,10 @@ export function createAgentSandboxBackend(
       }
     },
 
-    runShellCommand,
+    runShellCommand: runShellCommandLocked,
     createFsBridge: ({ sandbox }) =>
       createMirrorFsBridge({
-        run: runShellCommand,
+        run: runShellCommandLocked,
         workdir: cfg.workdir,
         agentWorkdir: cfg.agentWorkdir,
         sandbox,
