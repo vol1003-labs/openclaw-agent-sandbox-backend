@@ -99,6 +99,9 @@ export function createKeyedLock(): KeyedLock {
         ]);
         if (timer !== undefined) clearTimeout(timer);
         if (!timedOut) return seg.release;
+        // clear() detached this chain (test-only reset): stop spinning on the
+        // orphaned array and proceed — the reset abandoned every hold in it.
+        if (chains.get(key) !== segs) return seg.release;
         const head = segs[0];
         if (head === undefined || head === seg) return seg.release; // drained/cleared under us
         opts.onSteal?.();
