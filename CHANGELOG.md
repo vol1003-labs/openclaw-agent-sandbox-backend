@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Concurrent execs on the same sandbox no longer race the workspace sync:
+  a per-sandbox exec mutex (keyed by claim name) serializes
+  `buildExecSpec` → exec → `finalizeExec`, and a short sync-window lock keeps
+  fs-bridge single-path pushes from racing a mid-clear/replace. File tools and
+  memory search stay outside the exec mutex, so conversations remain
+  responsive during long execs. (#24)
+
 ## [0.3.3] - 2026-07-03
 
 ### Fixed
