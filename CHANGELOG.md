@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-07-03
+
+### Fixed
+
+- Mirror fs bridge rejected every file tool call with `Sandbox path escapes
+  the mirrored workspace roots`: the gateway resolves fs tool paths against
+  the HOST workspace dir before they reach the bridge, but
+  `resolveMirrorTarget` only accepted container-view paths.
+  Host-view absolute paths within a mount's hostRoot now map to the same
+  target (containment and symlink checks unchanged).
+
 ## [0.3.2] - 2026-07-03
 
 ### Fixed
@@ -108,7 +119,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configuration keys: `namespace`, `warmPool`, `container`, `workdir`,
   `shutdownAfterSeconds`, `readyTimeoutSeconds`.
 
-[Unreleased]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.2.1...v0.3.0
