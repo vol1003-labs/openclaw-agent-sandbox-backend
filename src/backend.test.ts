@@ -1,9 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildRunShellInPodCommand, createAgentSandboxBackend } from "./backend.js";
 import { resolveAgentSandboxPluginConfig } from "./config.js";
+import { resetSandboxLocksForTests } from "./sandbox-locks.js";
 import { EXEC_ENV_VAR } from "./wrapper-protocol.js";
 
 const cfg = resolveAgentSandboxPluginConfig(undefined);
+
+beforeEach(() => {
+  resetSandboxLocksForTests();
+});
+
 const args = {
   pluginConfig: cfg,
   claimName: "agent-sandbox-coding-deadbeef",
@@ -187,5 +193,90 @@ describe("mirror sync wiring", () => {
     } finally {
       stderrSpy.mockRestore();
     }
+  });
+});
+
+describe("per-sandbox exec mutex (issue #24)", () => {
+  const execParams = { command: "x", env: {}, usePty: false } as const;
+  const finalizeParams = { status: "completed", exitCode: 0, timedOut: false, token: {} } as const;
+  const eventSync = (tag: string, events: string[]) => ({
+    syncToRemote: async () => {
+      events.push(`${tag}:to`);
+    },
+    syncFromRemote: async () => {
+      events.push(`${tag}:from`);
+    },
+  });
+  const tick = () => new Promise<void>((r) => setImmediate(r));
+
+  it("serializes execs on the same claim across handles", async () => {
+    const events: string[] = [];
+    const a = createAgentSandboxBackend(baseArgs(), eventSync("A", events));
+    const b = createAgentSandboxBackend(baseArgs(), eventSync("B", events));
+    await a.buildExecSpec(execParams);
+    const bSpec = b.buildExecSpec(execParams);
+    await tick();
+    expect(events).toEqual(["A:to"]); // B blocked until A finalizes
+    await a.finalizeExec?.(finalizeParams);
+    await bSpec;
+    expect(events).toEqual(["A:to", "A:from", "B:to"]);
+    await b.finalizeExec?.(finalizeParams);
+  });
+
+  it("execs on different claims run in parallel", async () => {
+    const events: string[] = [];
+    const argsB = { ...baseArgs(), claimName: "agent-sandbox-other-cafe" };
+    const a = createAgentSandboxBackend(baseArgs(), eventSync("A", events));
+    const b = createAgentSandboxBackend(argsB, eventSync("B", events));
+    await a.buildExecSpec(execParams); // A holds its lock, no finalize yet
+    await b.buildExecSpec(execParams); // must not wait on A
+    expect(events).toEqual(["A:to", "B:to"]);
+    await a.finalizeExec?.(finalizeParams);
+    await b.finalizeExec?.(finalizeParams);
+  });
+
+  it("releases the lock when syncToRemote throws", async () => {
+    const failing = {
+      syncToRemote: async () => {
+        throw new Error("upload broke");
+      },
+      syncFromRemote: async () => {},
+    };
+    const events: string[] = [];
+    const bad = createAgentSandboxBackend(baseArgs(), failing);
+    await expect(bad.buildExecSpec(execParams)).rejects.toThrow("upload broke");
+    const ok = createAgentSandboxBackend(baseArgs(), eventSync("OK", events));
+    await ok.buildExecSpec(execParams); // would hang if the lock leaked
+    expect(events).toEqual(["OK:to"]);
+    await ok.finalizeExec?.(finalizeParams);
+  });
+
+  it("releases the lock even when the writeback fails", async () => {
+    const events: string[] = [];
+    const failingBack = {
+      syncToRemote: async () => {},
+      syncFromRemote: async () => {
+        throw new Error("writeback broke");
+      },
+    };
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const a = createAgentSandboxBackend(baseArgs(), failingBack);
+      await a.buildExecSpec(execParams);
+      await a.finalizeExec?.(finalizeParams);
+      const next = createAgentSandboxBackend(baseArgs(), eventSync("N", events));
+      await next.buildExecSpec(execParams); // would hang if the lock leaked
+      expect(events).toEqual(["N:to"]);
+      await next.finalizeExec?.(finalizeParams);
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it("finalizeExec without a prior buildExecSpec is a no-op release", async () => {
+    const events: string[] = [];
+    const a = createAgentSandboxBackend(baseArgs(), eventSync("A", events));
+    await a.finalizeExec?.(finalizeParams); // must not throw
+    expect(events).toEqual(["A:from"]);
   });
 });

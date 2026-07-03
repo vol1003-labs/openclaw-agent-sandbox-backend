@@ -9,6 +9,7 @@ import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
 import { BACKEND_ID } from "./constants.js";
 import type { BuildHandleArgs } from "./factory.js";
 import { createMirrorFsBridge, type RunInPod } from "./fs-bridge.js";
+import { execLock } from "./sandbox-locks.js";
 import { createWorkspaceSync } from "./sync.js";
 import { buildWrapperArgv, EXEC_ENV_VAR } from "./wrapper-protocol.js";
 
@@ -67,6 +68,13 @@ export function createAgentSandboxBackend(
       wrapperEnv: buildWrapperEnv({}),
     });
 
+  // Issue #24: execs on one sandbox run strictly one at a time — core's queue
+  // serializes per session only, so concurrent sessions of the same agent
+  // would otherwise interleave sync phases destructively. Acquired in
+  // buildExecSpec, released in finalizeExec (core calls it on both completed
+  // and failed paths). FIFO pairing; the mutex itself keeps it length ≤ 1.
+  const pendingExecReleases: Array<() => void> = [];
+
   return {
     id: BACKEND_ID,
     runtimeId: claimName,
@@ -77,9 +85,16 @@ export function createAgentSandboxBackend(
     configLabelKind: "WarmPool",
 
     async buildExecSpec({ command, workdir, env, usePty }): Promise<SandboxBackendExecSpec> {
+      const release = await execLock.acquire(claimName);
       // Host stays canonical: the Pod copy is rebuilt before every exec, so a
       // failed sync must fail the exec rather than run against stale state.
-      await sync.syncToRemote();
+      try {
+        await sync.syncToRemote();
+      } catch (err) {
+        release();
+        throw err;
+      }
+      pendingExecReleases.push(release);
       const inPodCommand = ["/bin/sh", "-c", command];
       return {
         argv: wrapperArgvFor(inPodCommand, usePty, workdir),
@@ -100,6 +115,8 @@ export function createAgentSandboxBackend(
         process.stderr.write(
           `agent-sandbox sync: writeback failed: ${err instanceof Error ? err.message : String(err)}\n`,
         );
+      } finally {
+        pendingExecReleases.shift()?.();
       }
     },
 
