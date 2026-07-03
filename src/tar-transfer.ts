@@ -41,7 +41,15 @@ const abortKiller = (signal: AbortSignal | undefined, children: ChildProcess[]) 
   return () => signal.removeEventListener("abort", onAbort);
 };
 
-/** Stream `tar -cf -` of localDir into the wrapper's stdin (in-pod `tar -xf -`). */
+/**
+ * Stream `tar -cf -` of localDir into the wrapper's stdin (in-pod `tar -xf -`).
+ *
+ * Top-level entries are enumerated explicitly instead of archiving "." — a "."
+ * member makes the in-pod tar restore the host dir's mode/mtime onto the pod
+ * workdir, a pre-existing mount the runner user does not own, and exit 2
+ * (even with --no-overwrite-dir; observed with GNU tar 1.35). An empty source
+ * dir is a no-op: the caller has already cleared the remote dir.
+ */
 export async function uploadTree(p: {
   localDir: string;
   excludeTopLevel: string[];
@@ -49,14 +57,10 @@ export async function uploadTree(p: {
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
 }): Promise<void> {
-  const tarArgs = [
-    "-C",
-    p.localDir,
-    ...p.excludeTopLevel.map((name) => `--exclude=./${name}`),
-    "-cf",
-    "-",
-    ".",
-  ];
+  const excluded = new Set(p.excludeTopLevel);
+  const entries = (await readdir(p.localDir)).filter((name) => !excluded.has(name));
+  if (entries.length === 0) return;
+  const tarArgs = ["-C", p.localDir, "-cf", "-", "--", ...entries.map((name) => `./${name}`)];
   const tar = spawn("tar", tarArgs, { stdio: ["ignore", "pipe", "pipe"] });
   const wrapper = spawnArgv(p.wrapperArgv, p.env);
   const cleanup = abortKiller(p.signal, [tar, wrapper]);
