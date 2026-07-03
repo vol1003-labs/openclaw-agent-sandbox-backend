@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-07-03
+
+### Fixed
+
+- Workspace upload sync failed with `in-pod tar (extract) exited 2: Cannot
+  utime / Cannot change mode` when the pod workdir is a pre-existing mount
+  (e.g. an emptyDir) not owned by the runner user: the archive's `.` entry
+  carries the host directory's mode/mtime and GNU tar tried to restore it.
+  The in-pod extract now passes `--no-overwrite-dir` so metadata of
+  pre-existing directories is left untouched. (Found live on k3s during the
+  v1b memory-persistence rollout.)
+
 ## [0.3.0] - 2026-07-02
 
 ### Added
@@ -85,7 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configuration keys: `namespace`, `warmPool`, `container`, `workdir`,
   `shutdownAfterSeconds`, `readyTimeoutSeconds`.
 
-[Unreleased]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.1.0...v0.2.0
