@@ -53,6 +53,7 @@ All keys are optional; defaults are shown. Provide overrides via the plugin conf
 | `agentWorkdir` | `/agent-workspace` | In-pod mount point for the agent workspace (`workspaceAccess` ≠ `none`). Must not nest with `workdir`. |
 | `syncExcludeDirs` | `[]` | Top-level directory names excluded from workspace sync in both directions (e.g. `["node_modules"]`). |
 | `maxSyncBytes` | `536870912` | Per-directory size cap for each sync transfer; breaching it fails the exec. |
+| `execLockStealSeconds` | `900` | How long a queued exec waits on the per-sandbox exec lock before force-releasing a presumed-leaked holder (logged loudly to stderr). |
 
 Per-exec env is passed to the in-pod command via `env KEY=value` (consistent with OpenClaw's other sandbox backends); truly sensitive secrets should be mounted as files via the host Pod spec rather than passed as exec env.
 
