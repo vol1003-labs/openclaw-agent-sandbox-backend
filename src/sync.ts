@@ -76,7 +76,11 @@ export function createWorkspaceSync(deps: WorkspaceSyncDeps) {
     await io.uploadTree({
       localDir,
       excludeTopLevel: excludes,
-      wrapperArgv: deps.wrapperArgvFor(["tar", "-C", remoteDir, "-xf", "-"]),
+      // --no-overwrite-dir: the archive's "." entry carries the host dir's
+      // mode/mtime; the pod workdir is a pre-existing mount the runner user
+      // does not own, so restoring that metadata makes GNU tar exit 2
+      // (Cannot utime / Cannot change mode).
+      wrapperArgv: deps.wrapperArgvFor(["tar", "-C", remoteDir, "--no-overwrite-dir", "-xf", "-"]),
       env: deps.wrapperEnv,
       ...(signal ? { signal } : {}),
     });

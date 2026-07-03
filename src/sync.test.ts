@@ -90,6 +90,25 @@ describe("syncToRemote", () => {
     expect(calls).toContain("run:/workspace/.openclaw/sandbox-skills");
   });
 
+  it("extracts with --no-overwrite-dir so pre-existing workdirs owned by another uid survive", async () => {
+    // /workspace is an emptyDir the runner user does not own; without the flag
+    // GNU tar tries to chmod/utime "." from the archive and exits 2.
+    const { deps, io } = makeDeps({ workspaceAccess: "rw" });
+    await createWorkspaceSync(deps).syncToRemote();
+    for (const call of io.uploadTree.mock.calls) {
+      expect((call[0] as unknown as { wrapperArgv: string[] }).wrapperArgv).toEqual([
+        "wrapper",
+        "tar",
+        "-C",
+        expect.any(String),
+        "--no-overwrite-dir",
+        "-xf",
+        "-",
+      ]);
+    }
+    expect(io.uploadTree.mock.calls.length).toBeGreaterThan(0);
+  });
+
   it("fails fast with an actionable error when a dir exceeds maxSyncBytes", async () => {
     const { deps, io } = makeDeps({ sizes: { "/host/ws": 5000 } });
     await expect(createWorkspaceSync(deps).syncToRemote()).rejects.toThrow(
