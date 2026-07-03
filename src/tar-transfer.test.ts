@@ -63,6 +63,7 @@ describe("uploadTree / downloadTree round-trip", () => {
   });
 
   it("fails with the process stderr when the remote side exits non-zero", async () => {
+    await writeFile(path.join(src, "a.txt"), "hello");
     await expect(
       uploadTree({
         localDir: src,
@@ -71,5 +72,36 @@ describe("uploadTree / downloadTree round-trip", () => {
         env: process.env as NodeJS.ProcessEnv,
       }),
     ).rejects.toThrow(/boom|exited 3/);
+  });
+
+  it("does not archive the top-level '.' entry", async () => {
+    // The pod workdir is a pre-existing mount the runner user does not own;
+    // a '.' member makes tar restore its mode/mtime and exit 2 — even with
+    // --no-overwrite-dir (observed with GNU tar 1.35 on the runner image).
+    await writeFile(path.join(src, "a.txt"), "x");
+    await mkdir(path.join(src, "sub"));
+    const archive = path.join(dst, "out.tar");
+    await uploadTree({
+      localDir: src,
+      excludeTopLevel: [],
+      wrapperArgv: ["/bin/sh", "-c", `exec cat > ${archive}`],
+      env: process.env as NodeJS.ProcessEnv,
+    });
+    const { execFileSync } = await import("node:child_process");
+    const members = execFileSync("tar", ["-tf", archive]).toString().trim().split("\n");
+    expect(members).not.toContain("./");
+    expect(members).not.toContain(".");
+    expect(members).toContain("./a.txt");
+  });
+
+  it("skips the transfer entirely when the source dir is empty", async () => {
+    // tar refuses to create an empty archive; the caller has already cleared
+    // the remote dir, so there is nothing to do.
+    await uploadTree({
+      localDir: src,
+      excludeTopLevel: [],
+      wrapperArgv: ["/bin/sh", "-c", "echo boom >&2; exit 3"],
+      env: process.env as NodeJS.ProcessEnv,
+    });
   });
 });
