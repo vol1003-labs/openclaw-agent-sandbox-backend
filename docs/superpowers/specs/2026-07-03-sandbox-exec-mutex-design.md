@@ -83,10 +83,14 @@ invoked on both completed and failed paths (streaming `fail()`/success, managed
 whole gateway process is gone anyway — no timeout-based release, because a
 timed-out release would reintroduce exactly the corruption this lock prevents.
 
-### `src/fs-bridge.ts`
+### fs-bridge pushes (wired in `src/backend.ts`)
 
-The host→Pod single-path push acquires `syncLock(claimName)` around the
-transfer. Reads and host-side operations stay lock-free.
+The `run` passed to `createMirrorFsBridge` — and the handle's exported
+`runShellCommand` — are wrapped so each call holds `syncLock(claimName)` for
+its duration. `fs-bridge.ts` itself is unchanged; the lock lives at the
+injection point. `createWorkspaceSync` keeps the raw unwrapped run (its
+clear/du commands execute inside the already-held sync window and would
+self-deadlock if wrapped). Reads and host-side operations stay lock-free.
 
 ## Testing
 
