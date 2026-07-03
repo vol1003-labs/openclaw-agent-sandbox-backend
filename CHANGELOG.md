@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-07-03
+
+### Added
+
+- `execLockStealSeconds` config key (default 900): how long a queued exec
+  waits on the per-sandbox exec lock before force-releasing a presumed-leaked
+  holder.
+
 ### Fixed
 
 - Concurrent execs on the same sandbox no longer race the workspace sync:
@@ -131,7 +139,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configuration keys: `namespace`, `warmPool`, `container`, `workdir`,
   `shutdownAfterSeconds`, `readyTimeoutSeconds`.
 
-[Unreleased]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/vol1003-labs/openclaw-agent-sandbox-backend/compare/v0.3.0...v0.3.1
