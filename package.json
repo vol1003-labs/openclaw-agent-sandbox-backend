@@ -26,7 +26,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@kubernetes/client-node": "^1.0.0"
+    "@kubernetes/client-node": "^2.0.0"
   },
   "peerDependencies": {
     "openclaw": ">=2026.6.10"
